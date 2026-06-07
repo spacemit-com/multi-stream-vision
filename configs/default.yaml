@@ -1,0 +1,74 @@
+# YOLO Demo 默认配置
+# 多路RTSP视频YOLO推理应用
+
+# 视频输入配置
+# 支持RTSP流和本地文件，本地文件自动循环播放
+# RTSP: rtsp://ip:port/path
+# 文件: /path/to/video.mp4 (支持 mp4/ts/flv)
+streams:
+  layout: 9                        # 布局路数: 4, 9, 16
+  sources:
+    - /data/videos/test0.mp4
+    - /data/videos/test1.mp4
+    - /data/videos/test2.mp4
+    - /data/videos/test3.mp4
+    - /data/videos/test4.mp4
+    - /data/videos/test5.mp4
+    - /data/videos/test6.mp4
+    - /data/videos/test7.mp4
+    - /data/videos/test8.mp4
+
+# 模型配置
+model:
+  id: yolov8n                      # 默认模型ID
+  config_dir: /usr/share/yolo-demo/configs/models
+  cache_dir: ~/.cache/models/vision
+  conf_threshold: 0.25
+  iou_threshold: 0.45
+
+# 推理配置
+inference:
+  num_threads: 8                   # ONNX推理线程数
+  providers:
+    - SpaceMITExecutionProvider
+  skip_frames: 0                   # 跳帧数(0=每帧都推理)
+  queue_size: 2                    # 每路推理队列大小(防积压)
+  infer_fps: 0                     # 算法目标帧率(0=每解码帧都推理); 小于decode_fps时降频, 显示仍满帧率
+
+# 前处理配置
+preprocess:
+  image_size: [640, 640]           # 模型输入尺寸
+  pixel_format: RGB                # 模型输入格式: RGB, BGR
+  normalize: true                  # 是否归一化到[0,1]
+  mean: [0.0, 0.0, 0.0]           # 均值减除
+  std: [1.0, 1.0, 1.0]            # 标准差除
+  letterbox: true                  # 是否使用letterbox保持宽高比
+  letterbox_color: [114, 114, 114] # letterbox填充颜色
+
+# 后处理配置
+postprocess:
+  nms_type: standard               # NMS类型: standard, soft, diou
+  max_detections: 100              # 单帧最大检测数
+  min_box_size: 10                 # 最小检测框尺寸(像素)
+  class_filter: []                 # 类别过滤(空=全部), 如[0,1,2]只检测person/bicycle/car
+  # 跟踪器配置
+  tracker:
+    enabled: false                 # 是否启用目标跟踪
+    type: bytetrack                # 跟踪器类型: bytetrack, ocsort
+    max_age: 30                    # 最大丢失帧数
+    min_hits: 3                    # 最小命中次数
+
+# 显示配置
+display:
+  mode: video                      # 显示模式: video(视频+OSD), stats(仅统计)
+  fps_overlay: true                # 显示FPS叠加
+  draw_detections: true            # 是否叠加检测框overlay(false=仅显示YUV视频)
+  bbox_thickness: 2                # 检测框线宽
+  label_font_size: 14              # 标签字号
+  color_palette: default           # 颜色方案: default, rainbow, mono
+
+# 性能配置
+performance:
+  decode_fps: 30                   # 解码帧率
+  display_fps: 25                  # UI刷新帧率
+  stats_interval_ms: 1000          # 统计刷新间隔(ms)

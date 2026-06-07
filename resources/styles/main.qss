@@ -1,0 +1,134 @@
+/* YOLO Demo - Qt样式表 */
+
+/* 全局 */
+QWidget {
+    font-family: "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
+    font-size: 13px;
+    color: #e0e0e0;
+    background-color: #16213e;
+}
+
+/* 主窗口 */
+QMainWindow {
+    background-color: #0f3460;
+}
+
+/* 分组框 */
+QGroupBox {
+    border: 1px solid #1a1a2e;
+    border-radius: 6px;
+    margin-top: 12px;
+    padding-top: 16px;
+    background-color: #1a1a2e;
+}
+
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    padding: 0 8px;
+    color: #64ffda;
+}
+
+/* 标题 */
+QLabel#panelTitle {
+    font-size: 15px;
+    font-weight: bold;
+    color: #64ffda;
+    padding: 4px;
+}
+
+/* 下拉框 */
+QComboBox {
+    border: 1px solid #533483;
+    border-radius: 4px;
+    padding: 4px 8px;
+    background-color: #1a1a2e;
+    min-width: 120px;
+}
+
+QComboBox:hover {
+    border-color: #64ffda;
+}
+
+QComboBox::drop-down {
+    border: none;
+    width: 24px;
+}
+
+/* 按钮 */
+QPushButton {
+    border: 1px solid #533483;
+    border-radius: 6px;
+    padding: 8px 16px;
+    background-color: #1a1a2e;
+    font-weight: bold;
+}
+
+QPushButton:hover {
+    background-color: #533483;
+    border-color: #64ffda;
+}
+
+QPushButton#startBtn {
+    background-color: #00695c;
+    border-color: #00897b;
+    color: #e0f7fa;
+}
+
+QPushButton#startBtn:hover {
+    background-color: #00897b;
+}
+
+QPushButton#stopBtn {
+    background-color: #b71c1c;
+    border-color: #e53935;
+    color: #ffebee;
+}
+
+QPushButton#stopBtn:hover {
+    background-color: #e53935;
+}
+
+/* 复选框 */
+QCheckBox {
+    spacing: 8px;
+}
+
+QCheckBox::indicator {
+    width: 18px;
+    height: 18px;
+    border: 2px solid #533483;
+    border-radius: 4px;
+    background-color: #1a1a2e;
+}
+
+QCheckBox::indicator:checked {
+    background-color: #64ffda;
+    border-color: #64ffda;
+}
+
+/* 表格 */
+QTableWidget {
+    gridline-color: #1a1a2e;
+    background-color: #0f3460;
+    border: 1px solid #1a1a2e;
+    border-radius: 4px;
+}
+
+QTableWidget::item {
+    padding: 4px;
+}
+
+QHeaderView::section {
+    background-color: #1a1a2e;
+    color: #64ffda;
+    padding: 6px;
+    border: none;
+    font-weight: bold;
+}
+
+/* Splitter */
+QSplitter::handle {
+    background-color: #533483;
+    width: 2px;
+}

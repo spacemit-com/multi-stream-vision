@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=YOLO Demo
+Comment=Multi-channel YOLO inference demo
+Exec=/usr/bin/yolo-demo
+Icon=yolo-demo
+Terminal=false
+Type=Application
+Categories=Video;AudioVideo;
+Keywords=yolo;ai;detection;video;

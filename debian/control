@@ -1,0 +1,23 @@
+Source: yolo-demo
+Section: video
+Priority: optional
+Maintainer: SpacemiT <dev@spacemit.com>
+Build-Depends: cmake,
+               debhelper (>=11~),
+               qtbase5-dev,
+               libopencv-dev | opencv-spacemit,
+               libyaml-cpp-dev,
+               spacemit-mpp-dev | libmpp-dev
+Standards-Version: 4.5.1
+
+Package: yolo-demo
+Architecture: any
+Depends: ${shlibs:Depends},
+         ${misc:Depends},
+         spacemit-mpp | libmpp,
+         spacemit-vision | libvision,
+         k1x-vpu-firmware | k3x-vpu-firmware
+Description: Multi-channel YOLO inference demo
+ A Qt-based application for real-time multi-channel YOLO object
+ detection with configurable 4/9/16 channel grid display,
+ model hot-switching, and performance statistics.

@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>yolo-demo</name>
+  <version>1.0.0</version>
+  <description>Multi-channel YOLO inference demo with Qt UI</description>
+  <maintainer email="dev@spacemit.com">SpacemiT</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>cmake</buildtool_depend>
+
+  <build_depend>vision</build_depend>
+  <build_depend>mpp</build_depend>
+
+  <exec_depend>vision</exec_depend>
+  <exec_depend>mpp</exec_depend>
+</package>
