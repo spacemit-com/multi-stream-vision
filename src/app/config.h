@@ -40,6 +40,7 @@ struct ModelConfig {
 
 struct InferenceConfig {
     int numThreads = 8;
+    int numSessions = 4;    // 并行 ORT Session 数量
     std::vector<std::string> providers = {"SpaceMITExecutionProvider"};
     int skipFrames = 0;
     int queueSize = 2;

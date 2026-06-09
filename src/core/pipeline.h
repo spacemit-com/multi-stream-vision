@@ -8,6 +8,7 @@
 #include <opencv2/core.hpp>
 #include "app/config.h"
 #include "core/yuv_frame.h"
+#include "utils/frame_converter.h"
 
 // Forward declarations for MPP types
 struct StreamFrameInfo;
@@ -57,6 +58,7 @@ public:
         float postprocessMs = 0;
         float totalMs = 0;
         uint64_t frameId = 0;
+        std::shared_ptr<void> bufGuard;
     };
 
     Pipeline(int channelId, const Config &config, QObject *parent = nullptr);
@@ -66,6 +68,12 @@ public:
     void stop();
     bool isRunning() const { return running_.load(); }
     int channelId() const { return channelId_; }
+
+    /// 注入所有通道共享的 V2D BGR 池（由 PipelineManager 持有）及槽位总数
+    void setBgrPool(BgrPool *pool, int slotCount) {
+        sharedBgrPool_ = pool;
+        bgrSlotCount_ = slotCount;
+    }
 
 signals:
     /// 显示通路：每帧都发射，携带解码出的 NV12 原始帧（用于直接显示）
@@ -77,7 +85,7 @@ signals:
 private:
     // MPP StreamManager frame callback
     static int frameCallback(StreamFrameInfo *frame, void *userData);
-    void onFrame(StreamFrameInfo *frame);
+    void onFrame(StreamFrameInfo *frame, std::function<void()> release = {});
 
     // 前处理
     cv::Mat preprocess(const cv::Mat &inputBGR);
@@ -107,6 +115,10 @@ private:
     // 算法通路降频：每 inferStride_ 帧送一次推理 (1=每帧, 3=每3帧推一次)
     int inferStride_ = 1;
     uint64_t inferCounter_ = 0;
+
+    // 共享 V2D BGR 池（所属权在 PipelineManager），所有通道共用一个池
+    BgrPool *sharedBgrPool_ = nullptr;
+    int bgrSlotCount_ = kBgrSlots;
 };
 
 // 队列连接(跨线程信号槽)所需的元类型注册声明

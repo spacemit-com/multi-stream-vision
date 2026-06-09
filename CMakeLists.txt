@@ -29,14 +29,25 @@ endif()
 set(MPP_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../mpp/include"
     CACHE PATH "MPP include directory")
 
-# Vision SDK (ai-sdk)
-find_library(VISION_LIB vision HINTS /usr/lib /usr/local/lib)
-if(NOT VISION_LIB)
-    message(FATAL_ERROR "libvision.so not found. Build ai-sdk vision module first.")
+# ONNX Runtime
+set(ONNXRUNTIME_ROOT "/root/media/spacemit-ort.riscv64.2.0.3" CACHE PATH "ONNX Runtime install prefix")
+find_path(ONNXRUNTIME_INCLUDE_DIR NAMES onnxruntime_cxx_api.h
+    HINTS ${ONNXRUNTIME_ROOT}/include
+          ${ONNXRUNTIME_ROOT}/include/onnxruntime
+          ${ONNXRUNTIME_ROOT}/include/onnxruntime/core/session)
+find_library(ONNXRUNTIME_LIB NAMES onnxruntime
+    HINTS ${ONNXRUNTIME_ROOT}/lib ${ONNXRUNTIME_ROOT}/lib64)
+if(NOT ONNXRUNTIME_INCLUDE_DIR OR NOT ONNXRUNTIME_LIB)
+    message(FATAL_ERROR "ONNX Runtime not found. Set -DONNXRUNTIME_ROOT=<path>")
 endif()
-
-set(VISION_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../ai-sdk/vision/include"
-    CACHE PATH "Vision SDK include directory")
+find_path(SPACEMIT_ORT_INCLUDE_DIR NAMES spacemit_ort_env.h
+    HINTS ${ONNXRUNTIME_ROOT}/include /usr/include /usr/local/include
+    PATH_SUFFIXES onnxruntime)
+find_library(SPACEMIT_EP_LIB NAMES spacemit_ep  # ← 改成实际库名（去掉lib前缀和.so后缀）
+    HINTS ${ONNXRUNTIME_ROOT}/lib ${ONNXRUNTIME_ROOT}/lib64)
+if(NOT SPACEMIT_EP_LIB)
+    message(FATAL_ERROR "SpaceMIT EP lib not found in ${ONNXRUNTIME_ROOT}/lib")
+endif()
 
 # ============================================================================
 # Sources
@@ -86,18 +97,19 @@ add_executable(${PROJECT_NAME} ${ALL_SOURCES} resources/resources.qrc)
 target_include_directories(${PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${MPP_INCLUDE_DIR}
-    ${VISION_INCLUDE_DIR}
+    ${MPP_INCLUDE_DIR}/sys
+    ${MPP_INCLUDE_DIR}/v2d
+    ${ONNXRUNTIME_INCLUDE_DIR}
+    ${SPACEMIT_ORT_INCLUDE_DIR}
     ${OpenCV_INCLUDE_DIRS}
 )
 
 target_link_libraries(${PROJECT_NAME} PRIVATE
-    Qt5::Widgets
-    Qt5::Core
-    Qt5::Gui
-    Qt5::OpenGL
+    Qt5::Widgets Qt5::Core Qt5::Gui Qt5::OpenGL
     ${OpenCV_LIBS}
     ${MPP_LIB}
-    ${VISION_LIB}
+    ${ONNXRUNTIME_LIB}
+    ${SPACEMIT_EP_LIB}
     yaml-cpp
     pthread
 )

@@ -49,8 +49,8 @@ bool Pipeline::start(const std::string &source)
         const int scaleH = config_.preprocess().imageHeight;
         fileSource_ = std::make_unique<FileSource>(channelId_, source, decodeFps, true,
                                                    scaleW, scaleH);
-        fileSource_->setFrameCallback([this](StreamFrameInfo *frame) {
-            this->onFrame(frame);
+        fileSource_->setFrameCallback([this](StreamFrameInfo *frame, std::function<void()> release) {
+            this->onFrame(frame, std::move(release));
         });
         if (!fileSource_->start()) {
             LOG_ERROR("Pipeline[" + std::to_string(channelId_) +
@@ -90,39 +90,45 @@ int Pipeline::frameCallback(StreamFrameInfo *frame, void *userData)
     return 0;
 }
 
-void Pipeline::onFrame(StreamFrameInfo *frame)
+void Pipeline::onFrame(StreamFrameInfo *frame, std::function<void()> release)
 {
     if (!running_) return;
 
     const uint64_t frameId = frameCount_++;
-#if 1
-    // ===== 显示通路：拷贝 NV12 原始帧 (每帧都做) =====
-    // 注意：FileSource 在回调返回后会立即 VDEC_ReleaseFrame，
-    // 因此必须在此处把 NV12 数据拷贝出来，不能异步持有 virAddr。
+    // ===== 显示通路：零拷贝包装 NV12，释放延迟到 YuvFrame 析构 =====
     if (frame->virAddr != nullptr) {
         int stride = frame->stride > 0 ? static_cast<int>(frame->stride)
                                        : static_cast<int>(frame->width);
-        YuvFrame yuv = YuvFrame::copyFromNV12(
-            static_cast<const uint8_t *>(frame->virAddr), stride,
+        YuvFrame yuv = YuvFrame::wrapVirAddr(
+            static_cast<const uint8_t *>(frame->virAddr),
+            stride,
             static_cast<int>(frame->width), static_cast<int>(frame->height),
-            frameId, frame->pts);
+            frameId, frame->pts,
+            std::move(release));
         if (yuv.isValid()) {
             emit displayFrameReady(channelId_, yuv);
         }
     } else {
+        if (release) release();
         LOG_ERROR("Pipeline[" + std::to_string(channelId_) +
                   "] frame virAddr is null, cannot display");
     }
 
-    // =====0算法通路：按降频策略决定是否送推理 =====
+    // ===== 算法通路：按降频策略决定是否送推理 =====
     if ((inferCounter_++ % inferStride_) != 0) {
-        return;  // 本帧不推理，仅显示
+        return;
     }
-#endif
 #if 1
-    // 算法通路需要 BGR 帧 (VisionService 要求 3 通道 BGR)
-    cv::Mat bgrFrame = FrameConverter::dmabufToBGR(
-        frame->dmaFd, frame->width, frame->height);
+    // 算法通路需要 BGR 帧，使用 V2D 硬件 CSC (NV12 → BGR)
+    std::shared_ptr<void> bufGuard;
+    if (!sharedBgrPool_) {
+        LOG_ERROR("Pipeline[" + std::to_string(channelId_) +
+                  "] shared BGR pool not set");
+        return;
+    }
+    cv::Mat bgrFrame = FrameConverter::dmabufToBGR_V2D(
+        frame->dmaFd, frame->width, frame->height, frame->stride,
+        *sharedBgrPool_, bgrSlotCount_, bufGuard);
     if (bgrFrame.empty()) {
         emit errorOccurred(channelId_, "Frame conversion failed");
         return;
@@ -135,6 +141,7 @@ void Pipeline::onFrame(StreamFrameInfo *frame)
     result.channelId = channelId_;
     result.frame = bgrFrame;
     result.frameId = frameId;
+    result.bufGuard = bufGuard;
 
     emit frameProcessed(result);
 #endif
@@ -153,10 +160,10 @@ cv::Mat Pipeline::preprocess(const cv::Mat &inputBGR)
     int padX, padY;
     cv::Scalar padColor(cfg.letterboxColor[0], cfg.letterboxColor[1], cfg.letterboxColor[2]);
 
-    printf("@@@@@ letterbox %d pixelFormat=%s normalize=%d mean=[%.2f, %.2f, %.2f] std=[%.2f, %.2f, %.2f]\n",
-           cfg.letterbox, cfg.pixelFormat.c_str(), cfg.normalize,
-           cfg.mean[0], cfg.mean[1], cfg.mean[2],
-           cfg.std[0], cfg.std[1], cfg.std[2]);
+    //printf("@@@@@ letterbox %d pixelFormat=%s normalize=%d mean=[%.2f, %.2f, %.2f] std=[%.2f, %.2f, %.2f]\n",
+    //       cfg.letterbox, cfg.pixelFormat.c_str(), cfg.normalize,
+    //       cfg.mean[0], cfg.mean[1], cfg.mean[2],
+    //       cfg.std[0], cfg.std[1], cfg.std[2]);
 
     cv::Mat resized;
     if (cfg.letterbox) {
@@ -207,7 +214,7 @@ cv::Mat Pipeline::letterboxResize(const cv::Mat &src, int targetW, int targetH,
 {
     int srcW = src.cols;
     int srcH = src.rows;
-    printf("@@@@@letterboxResize...\n");
+    //printf("@@@@@letterboxResize...\n");
 
     // 计算缩放比例 (取较小值以保持宽高比)
     float scaleW = static_cast<float>(targetW) / srcW;

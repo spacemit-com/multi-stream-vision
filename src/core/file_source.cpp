@@ -322,11 +322,14 @@ void FileSource::decodeLoop()
             sfi.bufferId = frameInfo.ulBufferId;
             sfi.useOutputFrame = 0;
 
-            frameCallback_(&sfi);
+            int chnId = vdecChnId_;
+            uint64_t bufId = frameInfo.ulBufferId;
+            frameCallback_(&sfi, [chnId, bufId]() {
+                VDEC_ReleaseFrame(chnId, bufId);
+            });
         }
 
-        // --- 5. Release frame back to VDEC ---
-        VDEC_ReleaseFrame(vdecChnId_, frameInfo.ulBufferId);
+        // Release is now deferred to YuvFrame destructor via the lambda above
 
         // --- 6. Frame rate control ---
         auto loopEnd = std::chrono::steady_clock::now();

@@ -23,8 +23,8 @@ struct StreamFrameInfo;
  */
 class FileSource {
 public:
-    /// 帧回调函数类型（与 StreamManager 的 StreamFrameCallback 签名兼容）
-    using FrameCallback = std::function<void(StreamFrameInfo *frame)>;
+    /// 帧回调：frame 指针 + 释放函数（调用者负责在帧数据使用完毕后触发）
+    using FrameCallback = std::function<void(StreamFrameInfo *frame, std::function<void()> release)>;
 
     /**
      * @brief 构造文件源

@@ -1,141 +1,187 @@
 #include "inference_worker.h"
 #include "utils/logger.h"
 #include <chrono>
-#include <vision_service.h>  // ai-sdk
-#include <opencv2/imgcodecs.hpp>
+#include <opencv2/dnn.hpp>
 
 InferenceWorker::InferenceWorker(int channelId, const Config &config,
-                                 std::shared_ptr<VisionService> sharedService,
-                                 std::shared_ptr<std::mutex> serviceMutex)
+                                 const std::string &inputName,
+                                 const std::string &outputName)
     : channelId_(channelId)
     , config_(config)
-    , service_(std::move(sharedService))
-    , serviceMutex_(std::move(serviceMutex))
+    , inputName_(inputName)
+    , outputName_(outputName)
+    , postRunning_(true)
+    , postThread_(&InferenceWorker::postLoop, this)
 {
 }
 
-InferenceWorker::~InferenceWorker() = default;
-
-InferenceWorker::InferResult InferenceWorker::infer(const Pipeline::FrameResult &frameResult)
+InferenceWorker::~InferenceWorker()
 {
-    InferResult result;
-    result.preprocessMs = frameResult.preprocessMs;
+    {
+        std::lock_guard<std::mutex> lk(postMutex_);
+        postRunning_ = false;
+    }
+    postCv_.notify_all();
+    if (postThread_.joinable()) postThread_.join();
+}
 
+void InferenceWorker::submitInfer(const std::shared_ptr<Ort::Session> &session,
+                                  const Pipeline::FrameResult &frameResult,
+                                  ResultCallback callback)
+{
     // Skip frame logic
     if (config_.inference().skipFrames > 0) {
         skipCounter_++;
         if (skipCounter_ <= config_.inference().skipFrames) {
-            return result;  // Skip this frame
+            callback(InferResult{});
+            return;
         }
         skipCounter_ = 0;
     }
 
-    if (!service_) {
-        return result;
+    if (!session) { callback(InferResult{}); return; }
+
+    const auto &preCfg = config_.preprocess();
+    const int imgsz = preCfg.imageWidth;
+    const cv::Mat &img = frameResult.frame;
+
+    // ── 预处理 ──────────────────────────────────────────────
+    auto t0 = std::chrono::high_resolution_clock::now();
+    cv::Mat blob;
+    cv::dnn::blobFromImage(img, blob, 1.0 / 255.0,
+                           cv::Size(imgsz, imgsz),
+                           cv::Scalar(), true, false);
+    auto t1 = std::chrono::high_resolution_clock::now();
+    float preprocessMs = std::chrono::duration<float, std::milli>(t1 - t0).count();
+
+    // ── 推理 ────────────────────────────────────────────────
+    std::array<int64_t, 4> inputShape = {1, 3, imgsz, imgsz};
+    auto memInfo = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+    auto inputTensor = Ort::Value::CreateTensor<float>(
+        memInfo, blob.ptr<float>(), blob.total(),
+        inputShape.data(), inputShape.size());
+
+    const char *inNames[]  = {inputName_.c_str()};
+    const char *outNames[] = {outputName_.c_str()};
+    std::vector<Ort::Value> outputs;
+    outputs = session->Run(Ort::RunOptions{nullptr},
+                           inNames, &inputTensor, 1,
+                           outNames, 1);
+    auto t2 = std::chrono::high_resolution_clock::now();
+    float inferMs = std::chrono::duration<float, std::milli>(t2 - t1).count();
+
+    if (hasLastInfer_) {
+        float intervalMs = std::chrono::duration<float, std::milli>(t2 - lastInferTime_).count();
+        printf("@@@@@[ch=%d] InferInterval=%.1fms\n", channelId_, intervalMs);
     }
+    lastInferTime_ = t2;
+    hasLastInfer_ = true;
 
-    auto start = std::chrono::high_resolution_clock::now();
-    printf("@@@@@InferenceWorker[%d] running inference...\n", channelId_);
+    // ── 投递后处理任务 ────────────────────────────────────────
+    auto shape        = outputs[0].GetTensorTypeAndShapeInfo().GetShape();
+    const float *data = outputs[0].GetTensorData<float>();
+    const int64_t num_out     = shape[1];
+    const int64_t num_anchors = shape[2];
 
-    // === DEBUG: 保存前5帧 ===
-    static std::atomic<int> saveCount{0};
-    if (saveCount < 5) {
-        int idx = saveCount++;
-        std::string path = "/tmp/infer_ch" + std::to_string(channelId_) +
-                           "_" + std::to_string(idx) +
-                           "_type" + std::to_string(frameResult.frame.type()) + ".png";
-        cv::imwrite(path, frameResult.frame);printf("@@@@@saved frame: %s\n", path.c_str());
-    }
-    // === END DEBUG ===
+    PostTask task;
+    task.tensorData.assign(data, data + num_out * num_anchors);
+    task.numOut      = num_out;
+    task.numAnchors  = num_anchors;
+    task.imgCols     = img.cols;
+    task.imgRows     = img.rows;
+    task.preprocessMs = preprocessMs;
+    task.inferMs     = inferMs;
+    task.callback    = std::move(callback);
 
-    // Call VisionService::InferImage (加锁，NPU硬件串行)
-    std::vector<VisionServiceResult> visionResults;
-    VisionServiceStatus status;
     {
-        std::lock_guard<std::mutex> lock(*serviceMutex_);
-        status = service_->InferImage(
-            frameResult.frame,  // 原始BGR帧，VisionService内部会做前处理
-            &visionResults,
-            config_.model().confThreshold,
-            config_.model().iouThreshold);
+        std::lock_guard<std::mutex> lk(postMutex_);
+        postQueue_.push(std::move(task));
     }
+    postCv_.notify_one();
+}
 
-    auto inferEnd = std::chrono::high_resolution_clock::now();
-    result.inferMs = std::chrono::duration<float, std::milli>(inferEnd - start).count();
-
-    if (status != VISION_SERVICE_OK) {
-        LOG_ERROR("InferenceWorker[" + std::to_string(channelId_) +
-                  "] inference failed: " + std::to_string(static_cast<int>(status)));
-        return result;
-    }
-
-    // Get timing info from VisionService
-    // VisionServiceTiming timing = service_->GetLastTiming();
-    // result.inferMs = timing.model_infer_ms;
-
-    // ===== 后处理: VisionServiceResult → DetectionResult =====
-    auto postStart = std::chrono::high_resolution_clock::now();
-
-    const auto &postCfg = config_.postprocess();
-    int origW = frameResult.frame.cols;
-    int origH = frameResult.frame.rows;
-
-    for (const auto &vr : visionResults) {
-        // VisionService returns 0-score for empty slots
-        if (vr.score <= 0) break;
-
-        Pipeline::DetectionResult det;
-        det.x1 = vr.x1;
-        det.y1 = vr.y1;
-        det.x2 = vr.x2;
-        det.y2 = vr.y2;
-        det.score = vr.score;
-        det.classId = vr.label;
-        det.trackId = vr.track_id;
-
-        // 最小框尺寸过滤
-        float boxW = det.x2 - det.x1;
-        float boxH = det.y2 - det.y1;
-        if (boxW < postCfg.minBoxSize || boxH < postCfg.minBoxSize) {
-            continue;
+void InferenceWorker::postLoop()
+{
+    while (true) {
+        PostTask task;
+        {
+            std::unique_lock<std::mutex> lk(postMutex_);
+            postCv_.wait(lk, [this] { return !postQueue_.empty() || !postRunning_; });
+            if (!postRunning_ && postQueue_.empty()) break;
+            task = std::move(postQueue_.front());
+            postQueue_.pop();
         }
 
-        // 类别过滤
-        if (!postCfg.classFilter.empty()) {
-            bool found = false;
-            for (int cls : postCfg.classFilter) {
-                if (cls == det.classId) { found = true; break; }
+        auto t2 = std::chrono::high_resolution_clock::now();
+
+        const auto &postCfg   = config_.postprocess();
+        const int64_t num_anchors = task.numAnchors;
+        const int64_t num_out     = task.numOut;
+        const int     num_classes = static_cast<int>(num_out - 4);
+        const int imgsz = config_.preprocess().imageWidth;
+        const float scaleX = static_cast<float>(task.imgCols) / imgsz;
+        const float scaleY = static_cast<float>(task.imgRows) / imgsz;
+        const float *data = task.tensorData.data();
+
+        std::vector<cv::Rect> cvBoxes;
+        std::vector<float>    cvScores;
+        std::vector<int>      cvClassIds;
+
+        for (int64_t a = 0; a < num_anchors; ++a) {
+            float best = -1.f;
+            int cls = -1;
+            if (postCfg.classFilter.empty()) {
+                for (int c = 0; c < num_classes; ++c) {
+                    float s = data[(4 + c) * num_anchors + a];
+                    if (s > best) { best = s; cls = c; }
+                }
+            } else {
+                for (int f : postCfg.classFilter) {
+                    float s = data[(4 + f) * num_anchors + a];
+                    if (s > best) { best = s; cls = f; }
+                }
             }
-            if (!found) continue;
+            if (best < config_.model().confThreshold) continue;
+            float cx = data[0 * num_anchors + a], cy = data[1 * num_anchors + a];
+            float w  = data[2 * num_anchors + a], h  = data[3 * num_anchors + a];
+            int bx = static_cast<int>((cx - w / 2.f) * scaleX);
+            int by = static_cast<int>((cy - h / 2.f) * scaleY);
+            int bw = static_cast<int>(w * scaleX);
+            int bh = static_cast<int>(h * scaleY);
+            if (bw < postCfg.minBoxSize || bh < postCfg.minBoxSize) continue;
+            cvBoxes.emplace_back(bx, by, bw, bh);
+            cvScores.push_back(best);
+            cvClassIds.push_back(cls);
         }
 
-        // Clamp坐标
-        det.x1 = std::max(0.0f, std::min(det.x1, static_cast<float>(origW)));
-        det.y1 = std::max(0.0f, std::min(det.y1, static_cast<float>(origH)));
-        det.x2 = std::max(0.0f, std::min(det.x2, static_cast<float>(origW)));
-        det.y2 = std::max(0.0f, std::min(det.y2, static_cast<float>(origH)));
+        std::vector<int> indices;
+        if (!cvBoxes.empty())
+            cv::dnn::NMSBoxes(cvBoxes, cvScores, config_.model().confThreshold,
+                              config_.model().iouThreshold, indices);
 
-        result.detections.push_back(det);
-
-        if (static_cast<int>(result.detections.size()) >= postCfg.maxDetections) {
-            break;
+        InferResult result;
+        result.preprocessMs = task.preprocessMs;
+        result.inferMs      = task.inferMs;
+        for (int idx : indices) {
+            const auto &r = cvBoxes[idx];
+            Pipeline::DetectionResult det;
+            det.x1      = static_cast<float>(std::max(0, r.x));
+            det.y1      = static_cast<float>(std::max(0, r.y));
+            det.x2      = static_cast<float>(std::min(task.imgCols, r.x + r.width));
+            det.y2      = static_cast<float>(std::min(task.imgRows, r.y + r.height));
+            det.score   = cvScores[idx];
+            det.classId = cvClassIds[idx];
+            result.detections.push_back(det);
+            if (static_cast<int>(result.detections.size()) >= postCfg.maxDetections) break;
         }
+
+        auto t3 = std::chrono::high_resolution_clock::now();
+        result.postprocessMs = std::chrono::duration<float, std::milli>(t3 - t2).count();
+        result.totalMs = result.preprocessMs + result.inferMs + result.postprocessMs;
+        printf("@@@@@[ch=%d] Detections=%zu Pre=%.1fms Infer=%.1fms Post=%.1fms Total=%.1fms\n",
+               channelId_, result.detections.size(),
+               result.preprocessMs, result.inferMs, result.postprocessMs, result.totalMs);
+
+        task.callback(std::move(result));
     }
-
-    auto postEnd = std::chrono::high_resolution_clock::now();
-    result.postprocessMs = std::chrono::duration<float, std::milli>(postEnd - postStart).count();
-    result.totalMs = result.preprocessMs + result.inferMs + result.postprocessMs;
-
-    
-
-    printf("@@@@@InferenceWorker[%d] detections=%zu infer=%.1fms\n",
-           channelId_, result.detections.size(), result.inferMs);
-    for (size_t i = 0; i < result.detections.size(); i++) {
-        const auto &d = result.detections[i];
-        printf("  [%zu] cls=%d score=%.3f box=(%.1f,%.1f,%.1f,%.1f)\n",
-               i, d.classId, d.score, d.x1, d.y1, d.x2, d.y2);
-    }
-    fflush(stdout);
-
-    return result;
 }

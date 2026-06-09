@@ -30,6 +30,7 @@ bool Config::load(const std::string &path)
         // Inference
         if (auto node = root["inference"]) {
             inference_.numThreads = node["num_threads"].as<int>(8);
+            inference_.numSessions = node["num_sessions"].as<int>(4);
             inference_.skipFrames = node["skip_frames"].as<int>(0);
             inference_.queueSize = node["queue_size"].as<int>(2);
             inference_.inferFps = node["infer_fps"].as<int>(0);

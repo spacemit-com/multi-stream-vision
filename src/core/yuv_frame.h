@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <QMetaType>
 
@@ -79,6 +80,32 @@ struct YuvFrame {
             }
         }
         return f;
+    }
+
+    /**
+     * @brief 零拷贝（stride==width）或拷贝后立即释放（stride!=width）
+     * @param stride    源行跨距（字节）。== width 时零拷贝，否则退回 copyFromNV12
+     * @param onRelease 负责调用 VDEC_ReleaseFrame，释放时机由 YuvFrame 生命周期决定
+     */
+    static YuvFrame wrapVirAddr(const uint8_t *virAddr, int stride, int w, int h,
+                                uint64_t frameId, uint64_t pts,
+                                std::function<void()> onRelease) {
+        if (!virAddr || w <= 0 || h <= 0) { if (onRelease) onRelease(); return {}; }
+        if (stride == w) {
+            // 零拷贝：shared_ptr 不释放内存，仅在析构时触发 onRelease
+            YuvFrame f;
+            f.width = w;  f.height = h;
+            f.frameId = frameId;  f.pts = pts;
+            f.data = std::shared_ptr<uint8_t[]>(
+                const_cast<uint8_t *>(virAddr),
+                [rel = std::move(onRelease)](uint8_t *) mutable { if (rel) rel(); });
+            return f;
+        } else {
+            // stride != width：拷贝出紧凑布局，立即释放 VDEC buffer
+            YuvFrame f = copyFromNV12(virAddr, stride, w, h, frameId, pts);
+            if (onRelease) onRelease();
+            return f;
+        }
     }
 };
 

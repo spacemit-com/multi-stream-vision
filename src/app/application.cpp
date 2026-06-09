@@ -35,7 +35,7 @@ bool Application::init(const QString &configPath)
     }
 
     // Initialize pipeline manager
-    pipelineManager_ = std::make_unique<PipelineManager>(config_);
+    pipelineManager_ = std::make_unique<PipelineManager>(config_, *modelManager_);
 
     // Create main window
     mainWindow_ = std::make_unique<MainWindow>(config_);

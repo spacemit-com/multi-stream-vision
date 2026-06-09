@@ -1,13 +1,35 @@
 #include "pipeline_manager.h"
 #include "utils/frame_converter.h"
 #include "utils/logger.h"
-#include <vision_service.h>
+#include <onnxruntime_cxx_api.h>
+#include "spacemit_ort_env.h"
 #include <QTimer>
+#include <algorithm>
 #include <thread>
+#include <unordered_map>
 
-PipelineManager::PipelineManager(const Config &config, QObject *parent)
+namespace {
+
+std::shared_ptr<Ort::Session> createSession(Ort::Env &env, const std::string &modelPath)
+{
+    Ort::SessionOptions opts;
+    opts.SetIntraOpNumThreads(1);
+    std::unordered_map<std::string, std::string> epOpts;
+    epOpts["SPACEMIT_EP_INTRA_THREAD_NUM"] = "2";
+    try {
+        SessionOptionsSpaceMITEnvInit(opts, epOpts);
+    } catch (const Ort::Exception &e) {
+        LOG_WARN("SpaceMIT EP unavailable, fallback to CPU: " + std::string(e.what()));
+    }
+    return std::make_shared<Ort::Session>(env, modelPath.c_str(), opts);
+}
+
+} // namespace
+
+PipelineManager::PipelineManager(const Config &config, ModelManager &modelManager, QObject *parent)
     : QObject(parent)
     , config_(config)
+    , modelManager_(modelManager)
 {
 }
 
@@ -21,45 +43,58 @@ bool PipelineManager::start(int numChannels)
     if (running_) {
         stop();
     }
-    printf("@@@@@PipelineManager::start numChannels=%d\n", numChannels);
 
     const auto &sources = config_.streams().sources;
     int count = std::min(numChannels, static_cast<int>(sources.size()));
 
     LOG_INFO("Starting " + std::to_string(count) + " pipelines");
 
-    // Create shared VisionService instance (NPU hardware concurrency is limited)
-    const auto &modelCfg = config_.model();
-    std::string configPath = modelCfg.configDir + "/" + modelCfg.id + ".yaml";
-    try {
-        sharedService_ = VisionService::Create(configPath, "", false);
-    } catch (const std::exception &e) {
-        LOG_ERROR("Failed to create VisionService: " + std::string(e.what()));
+    const auto *modelInfo = modelManager_.currentModel();
+    if (!modelInfo || !modelInfo->downloaded) {
+        LOG_ERROR("Model not available: " + config_.model().id);
         return false;
     }
-    if (!sharedService_) {
-        LOG_ERROR("VisionService creation returned null, config: " + configPath);
-        return false;
-    }
-    serviceMutex_ = std::make_shared<std::mutex>();
-    LOG_INFO("Shared VisionService created, model: " + modelCfg.id);
 
-    // Create inference workers sharing the single VisionService
+    const int numSessions = std::max(1, config_.inference().numSessions);
+    static Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "yolo-demo");
+
+    sessions_.clear();
+    sessions_.reserve(numSessions);
+    try {
+        for (int s = 0; s < numSessions; ++s) {
+            sessions_.push_back(createSession(env, modelInfo->modelPath));
+            LOG_INFO("ORT Session " + std::to_string(s) + " created: " + modelInfo->modelPath);
+        }
+    } catch (const std::exception &e) {
+        LOG_ERROR("Failed to load model: " + std::string(e.what()));
+        sessions_.clear();
+        return false;
+    }
+
+    Ort::AllocatorWithDefaultOptions alloc;
+    inputName_  = sessions_[0]->GetInputNameAllocated(0, alloc).get();
+    outputName_ = sessions_[0]->GetOutputNameAllocated(0, alloc).get();
+
     for (int i = 0; i < count; i++) {
-        auto worker = std::make_unique<InferenceWorker>(
-            i, config_, sharedService_, serviceMutex_);
+        auto worker = std::make_unique<InferenceWorker>(i, config_, inputName_, outputName_);
         workers_.push_back(std::move(worker));
     }
 
-    // Create and start pipelines
+    // 共享 BGR 池槽位数：按通道数放大，覆盖每路在飞 buffer。
+    // 每帧的 BGR slot 被 bufGuard 零拷贝持有，贯穿：队列(深度 kMaxQueuePerChannel)
+    // + 刚产出待入队(1) + worker 推理在途 + 后处理在途。后两者由 numSessions 决定，
+    // 且 worker 线程在通道间共享，故按 numSessions 额外预留双倍 slot 做余量，
+    // 避免 9 路高负载下槽位恰好用尽触发 "pool exhausted, drop frame"。
+    const int bgrSlotCount =
+        count * (static_cast<int>(kMaxQueuePerChannel) + 1) + numSessions * 2 + 4;
+
     for (int i = 0; i < count; i++) {
         auto pipeline = std::make_unique<Pipeline>(i, config_);
+        pipeline->setBgrPool(&sharedBgrPool_, bgrSlotCount);
 
-        // 显示通路：YUV 底图直接透传到 UI (每帧)
         connect(pipeline.get(), &Pipeline::displayFrameReady,
                 this, &PipelineManager::displayFrameReady);
 
-        // 算法通路：帧 → 推理 worker → 检测框
         connect(pipeline.get(), &Pipeline::frameProcessed,
                 this, &PipelineManager::onFrameProcessed);
 
@@ -71,18 +106,25 @@ bool PipelineManager::start(int numChannels)
         pipelines_.push_back(std::move(pipeline));
     }
 
-    // Init stats
     stats_.resize(count);
     for (auto &s : stats_) {
         s.lastStatTime = std::chrono::steady_clock::now();
     }
 
-    // 启动推理线程（单线程串行消费，NPU无竞争）
+    channelQueues_.clear();
+    channelQueues_.resize(count);
+    rrIndex_ = 0;
+
+    inferWorkerCount_ = numSessions;
     inferRunning_ = true;
-    inferThread_ = std::thread(&PipelineManager::inferLoop, this);
+    inferThreads_.clear();
+    inferThreads_.reserve(numSessions);
+    for (int s = 0; s < numSessions; ++s) {
+        inferThreads_.emplace_back(&PipelineManager::inferLoop, this, s);
+    }
 
     running_ = true;
-    LOG_INFO("All pipelines started");
+    LOG_INFO("All pipelines started with " + std::to_string(numSessions) + " parallel sessions");
     return true;
 }
 
@@ -94,74 +136,85 @@ void PipelineManager::stop()
     }
     pipelines_.clear();
 
-    // 停止推理线程
     {
         std::lock_guard<std::mutex> lk(queueMutex_);
         inferRunning_ = false;
     }
     queueCv_.notify_all();
-    if (inferThread_.joinable()) inferThread_.join();
+    for (auto &t : inferThreads_) {
+        if (t.joinable()) t.join();
+    }
+    inferThreads_.clear();
 
     workers_.clear();
-    sharedService_.reset();
-    serviceMutex_.reset();
+    sessions_.clear();
     stats_.clear();
+    inferWorkerCount_ = 0;
     running_ = false;
 }
 
 void PipelineManager::onFrameProcessed(const Pipeline::FrameResult &result)
 {
+    int ch = result.channelId;
     std::lock_guard<std::mutex> lk(queueMutex_);
-    // 队列满时丢弃最旧帧，防止延迟积压
-    if (inferQueue_.size() >= kMaxQueueSize) inferQueue_.pop();
-    inferQueue_.push(result);
-    queueCv_.notify_one();
+    if (ch < 0 || ch >= static_cast<int>(channelQueues_.size())) return;
+    auto &q = channelQueues_[ch];
+    if (q.size() >= kMaxQueuePerChannel) q.pop();
+    q.push(result);
+    queueCv_.notify_all();
 }
 
-void PipelineManager::inferLoop()
+void PipelineManager::inferLoop(int sessionId)
 {
     while (true) {
         Pipeline::FrameResult frame;
         {
             std::unique_lock<std::mutex> lk(queueMutex_);
             queueCv_.wait(lk, [this] {
-                return !inferQueue_.empty() || !inferRunning_;
+                if (!inferRunning_) return true;
+                for (auto &q : channelQueues_) if (!q.empty()) return true;
+                return false;
             });
-            if (!inferRunning_ && inferQueue_.empty()) break;
-            frame = std::move(inferQueue_.front());
-            inferQueue_.pop();
+            if (!inferRunning_) break;
+
+            int n = static_cast<int>(channelQueues_.size());
+            bool found = false;
+            for (int i = 0; i < n; i++) {
+                int ch = (rrIndex_ + i) % n;
+                if (!channelQueues_[ch].empty()) {
+                    frame = std::move(channelQueues_[ch].front());
+                    channelQueues_[ch].pop();
+                    rrIndex_ = (ch + 1) % n;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) continue;
         }
 
         int ch = frame.channelId;
         if (ch < 0 || ch >= static_cast<int>(workers_.size())) continue;
+        if (sessionId < 0 || sessionId >= static_cast<int>(sessions_.size())) continue;
 
-        auto inferResult = workers_[ch]->infer(frame);
-
-        // 打印推理结果
-        printf("@@@@@[ch=%d] detections=%zu\n", ch, inferResult.detections.size());
-        for (size_t i = 0; i < inferResult.detections.size(); i++) {
-            const auto &d = inferResult.detections[i];
-            printf("  [%zu] cls=%d score=%.3f x1=%.1f y1=%.1f x2=%.1f y2=%.1f trackId=%d\n",
-                   i, d.classId, d.score, d.x1, d.y1, d.x2, d.y2, d.trackId);
-        }
-
-        // 回到主线程更新 stats 并发射信号
-        QMetaObject::invokeMethod(this, [this, ch, inferResult]() {
-            if (ch < static_cast<int>(stats_.size())) {
-                auto &s = stats_[ch];
-                s.frameCount++;
-                s.detectionCount = static_cast<int>(inferResult.detections.size());
-                s.latencyMs = inferResult.totalMs;
-                auto now = std::chrono::steady_clock::now();
-                auto elapsed = std::chrono::duration<float>(now - s.lastStatTime).count();
-                if (elapsed >= config_.performance().statsIntervalMs / 1000.0f) {
-                    s.fps = s.frameCount / elapsed;
-                    s.frameCount = 0;
-                    s.lastStatTime = now;
-                    emit statsUpdated(ch, s.fps, s.detectionCount, s.latencyMs);
+        auto session = sessions_[sessionId];
+        workers_[ch]->submitInfer(session, frame, [this, ch](InferenceWorker::InferResult inferResult) {
+            QMetaObject::invokeMethod(this, [this, ch, inferResult]() {
+                if (ch < static_cast<int>(stats_.size())) {
+                    auto &s = stats_[ch];
+                    s.frameCount++;
+                    s.detectionCount = static_cast<int>(inferResult.detections.size());
+                    s.latencyMs = inferResult.totalMs;
+                    auto now = std::chrono::steady_clock::now();
+                    auto elapsed = std::chrono::duration<float>(now - s.lastStatTime).count();
+                    if (elapsed >= config_.performance().statsIntervalMs / 1000.0f) {
+                        s.fps = s.frameCount / elapsed;
+                        s.frameCount = 0;
+                        s.lastStatTime = now;
+                        emit statsUpdated(ch, s.fps, s.detectionCount, s.latencyMs);
+                    }
                 }
-            }
-            emit detectionsReady(ch, inferResult.detections);
-        }, Qt::QueuedConnection);
+                emit detectionsReady(ch, inferResult.detections);
+            }, Qt::QueuedConnection);
+        });
     }
 }

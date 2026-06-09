@@ -8,15 +8,15 @@
 streams:
   layout: 9                        # 布局路数: 4, 9, 16
   sources:
-    - /data/videos/test0.mp4
-    - /data/videos/test1.mp4
-    - /data/videos/test2.mp4
-    - /data/videos/test3.mp4
-    - /data/videos/test4.mp4
-    - /data/videos/test5.mp4
-    - /data/videos/test6.mp4
-    - /data/videos/test7.mp4
-    - /data/videos/test8.mp4
+    - /root/1-1.mp4
+    - /root/1-1.mp4
+    - /root/1-1.mp4
+    - /root/1-1.mp4
+    - /root/1-1.mp4
+    - /root/1-1.mp4
+    - /root/1-1.mp4
+    - /root/1-1.mp4
+    - /root/1-1.mp4
 
 # 模型配置
 model:
@@ -29,6 +29,7 @@ model:
 # 推理配置
 inference:
   num_threads: 8                   # ONNX推理线程数
+  num_sessions: 4                  # 并行 ORT Session 数量
   providers:
     - SpaceMITExecutionProvider
   skip_frames: 0                   # 跳帧数(0=每帧都推理)
@@ -50,7 +51,7 @@ postprocess:
   nms_type: standard               # NMS类型: standard, soft, diou
   max_detections: 100              # 单帧最大检测数
   min_box_size: 10                 # 最小检测框尺寸(像素)
-  class_filter: []                 # 类别过滤(空=全部), 如[0,1,2]只检测person/bicycle/car
+  class_filter: [0, 2]             # 类别过滤(空=全部); 0=person, 2=car
   # 跟踪器配置
   tracker:
     enabled: false                 # 是否启用目标跟踪

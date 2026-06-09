@@ -1,54 +1,67 @@
-#pragma once
+﻿#pragma once
 
+#include <chrono>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <queue>
 #include <string>
+#include <thread>
+#include <condition_variable>
 #include <vector>
+#include <onnxruntime_cxx_api.h>
 #include "app/config.h"
 #include "pipeline.h"
 
-// Forward declaration
-class VisionService;
-
-/**
- * @brief 推理工作线程
- *
- * 多路共享VisionService实例（NPU硬件并发数有限），通过互斥锁串行推理。
- * 接收前处理后的帧，执行推理，返回后处理结果。
- *
- * 推理流程:
- *   1. 接收预处理帧 (cv::Mat, float32, [640,640,3])
- *   2. 加锁后调用 VisionService::InferImage()
- *   3. 获取原始检测结果 (模型输出空间坐标)
- *   4. 后处理: 过滤+坐标还原
- *   5. 返回最终DetectionResult列表
- */
 class InferenceWorker {
 public:
     struct InferResult {
         std::vector<Pipeline::DetectionResult> detections;
-        float preprocessMs = 0;   // 前处理耗时
-        float inferMs = 0;        // 纯推理耗时
-        float postprocessMs = 0;  // 后处理耗时
-        float totalMs = 0;        // 总耗时
+        float preprocessMs = 0;
+        float inferMs = 0;
+        float postprocessMs = 0;
+        float totalMs = 0;
     };
 
-    /// 共享模式构造: 多个worker共用service和mutex
+    using ResultCallback = std::function<void(InferResult)>;
+
     InferenceWorker(int channelId, const Config &config,
-                    std::shared_ptr<VisionService> sharedService,
-                    std::shared_ptr<std::mutex> serviceMutex);
+                    const std::string &inputName,
+                    const std::string &outputName);
     ~InferenceWorker();
 
-    InferResult infer(const Pipeline::FrameResult &frameResult);
-
+    // 异步提交：预处理+推理在调用线程执行，后处理在独立线程执行后回调
+    void submitInfer(const std::shared_ptr<Ort::Session> &session,
+                     const Pipeline::FrameResult &frameResult,
+                     ResultCallback callback);
     int channelId() const { return channelId_; }
 
 private:
+    struct PostTask {
+        std::vector<float> tensorData;
+        int64_t numOut;
+        int64_t numAnchors;
+        int imgCols;
+        int imgRows;
+        float preprocessMs;
+        float inferMs;
+        ResultCallback callback;
+    };
+
+    void postLoop();
+
     int channelId_;
     const Config &config_;
-    std::shared_ptr<VisionService> service_;
-    std::shared_ptr<std::mutex> serviceMutex_;
-
-    // Skip frame counter
+    std::string inputName_;
+    std::string outputName_;
     int skipCounter_ = 0;
+
+    std::thread postThread_;
+    std::queue<PostTask> postQueue_;
+    std::mutex postMutex_;
+    std::condition_variable postCv_;
+    bool postRunning_ = false;
+
+    std::chrono::high_resolution_clock::time_point lastInferTime_;
+    bool hasLastInfer_ = false;
 };

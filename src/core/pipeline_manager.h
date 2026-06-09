@@ -1,29 +1,29 @@
 #pragma once
 
 #include <QObject>
-#include <memory>
+#include <chrono>
 #include <thread>
 #include <queue>
 #include <condition_variable>
 #include <mutex>
 #include <vector>
+#include <onnxruntime_cxx_api.h>
 #include "pipeline.h"
 #include "inference_worker.h"
+#include "model_manager.h"
 #include "core/yuv_frame.h"
 #include "app/config.h"
-
-class VisionService;
 
 /**
  * @brief 多路Pipeline管理
  *
- * 管理N路Pipeline的生命周期，协调StreamManager和推理资�?
+ * 管理N路Pipeline的生命周期，协调StreamManager和推理资源
  */
 class PipelineManager : public QObject {
     Q_OBJECT
 
 public:
-    PipelineManager(const Config &config, QObject *parent = nullptr);
+    PipelineManager(const Config &config, ModelManager &modelManager, QObject *parent = nullptr);
     ~PipelineManager();
 
     bool start(int numChannels);
@@ -41,18 +41,23 @@ signals:
 
 private:
     void onFrameProcessed(const Pipeline::FrameResult &result);
-    void updateStats();
-    void inferLoop();
+    void inferLoop(int sessionId);
 
     const Config &config_;
+    ModelManager &modelManager_;
     bool running_ = false;
+
+    // 所有通道共享的单一 V2D BGR 池（避免每路一个 VB pool 触发池数量上限）。
+    // 必须声明在 pipelines_/workers_ 之前，以保证析构时晚于它们——
+    // 在飞的 FrameResult.bufGuard 释放回调会访问池内槽位。
+    BgrPool sharedBgrPool_;
 
     std::vector<std::unique_ptr<Pipeline>> pipelines_;
     std::vector<std::unique_ptr<InferenceWorker>> workers_;
 
-    // 共享推理资源 (NPU硬件并发有限)
-    std::shared_ptr<VisionService> sharedService_;
-    std::shared_ptr<std::mutex> serviceMutex_;
+    std::vector<std::shared_ptr<Ort::Session>> sessions_;
+    std::string inputName_;
+    std::string outputName_;
 
     // Statistics
     struct ChannelStats {
@@ -64,12 +69,13 @@ private:
     };
     std::vector<ChannelStats> stats_;
 
-    // 推理线程
-    static constexpr size_t kMaxQueueSize = 8;
-    std::queue<Pipeline::FrameResult> inferQueue_;
+    // 推理线程池
+    static constexpr size_t kMaxQueuePerChannel = 2;
+    std::vector<std::queue<Pipeline::FrameResult>> channelQueues_;
+    int rrIndex_ = 0;
     std::mutex queueMutex_;
     std::condition_variable queueCv_;
-    std::thread inferThread_;
+    std::vector<std::thread> inferThreads_;
     bool inferRunning_ = false;
     int inferWorkerCount_ = 0;
 };
