@@ -30,7 +30,7 @@ public:
                     const std::string &outputName);
     ~InferenceWorker();
 
-    // 异步提交：预处理+推理在调用线程执行，后处理在独立线程执行后回调
+    // 异步提交：推理在调用线程执行，后处理在独立线程执行后回调。
     void submitInfer(const std::shared_ptr<Ort::Session> &session,
                      const Pipeline::FrameResult &frameResult,
                      ResultCallback callback);
@@ -43,6 +43,9 @@ private:
         int64_t numAnchors;
         int imgCols;
         int imgRows;
+        float letterboxScale = 1.0f;
+        int letterboxPadX = 0;
+        int letterboxPadY = 0;
         float preprocessMs;
         float inferMs;
         ResultCallback callback;

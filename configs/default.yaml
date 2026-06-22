@@ -17,6 +17,9 @@ streams:
     - /root/1-1.mp4
     - /root/1-1.mp4
     - /root/1-1.mp4
+    - /root/1-1.mp4
+    - /root/1-1.mp4
+    - /root/1-1.mp4
 
 # 模型配置
 model:
@@ -30,11 +33,13 @@ model:
 inference:
   num_threads: 8                   # ONNX推理线程数
   num_sessions: 4                  # 并行 ORT Session 数量
+  intra_threads: 2                 # 每Session算子内并行线程数; num_sessions*intra_threads<=8(TCM块数)
+                                   #   前处理为每路一个独立线程(GPU OpenCL)，不可配置
   providers:
     - SpaceMITExecutionProvider
   skip_frames: 0                   # 跳帧数(0=每帧都推理)
   queue_size: 2                    # 每路推理队列大小(防积压)
-  infer_fps: 0                     # 算法目标帧率(0=每解码帧都推理); 小于decode_fps时降频, 显示仍满帧率
+  infer_fps: 10                    # 算法目标帧率; stride=decode_fps/infer_fps 降频, 只对被选中帧做前处理+推理
 
 # 前处理配置
 preprocess:
@@ -70,6 +75,8 @@ display:
 
 # 性能配置
 performance:
-  decode_fps: 30                   # 解码帧率
+  decode_fps: 25                   # 解码帧率=源帧率(显示流畅); 推理由 infer_fps 降频, 不跟解码绑定。
+                                   #   8核CPU下: 解码跑满源帧率会限制推理上限(~9/路)。若要每路硬上10帧,
+                                   #   可把 decode_fps 降到 ~13-15(显示随之降), 用CPU换算力。
   display_fps: 25                  # UI刷新帧率
   stats_interval_ms: 1000          # 统计刷新间隔(ms)

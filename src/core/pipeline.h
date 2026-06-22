@@ -50,15 +50,23 @@ public:
 
     struct FrameResult {
         int channelId;
-        cv::Mat frame;                          // 原始帧 (用于显示)
-        cv::Mat preprocessed;                   // 前处理后 (用于调试)
+        cv::Mat preprocessed;                   // 前处理后的 NCHW float 张量(前处理线程产出)
+        int nv12DmaFd = -1;
+        int nv12Width = 0;
+        int nv12Height = 0;
+        int nv12Stride = 0;
+        int origWidth = 0;                      // 预处理前 BGR 帧宽(用于坐标还原)
+        int origHeight = 0;
+        float letterboxScale = 1.0f;
+        int letterboxPadX = 0;
+        int letterboxPadY = 0;
         std::vector<DetectionResult> detections;
         float preprocessMs = 0;
         float inferMs = 0;
         float postprocessMs = 0;
         float totalMs = 0;
         uint64_t frameId = 0;
-        std::shared_ptr<void> bufGuard;
+        std::shared_ptr<void> nv12Guard;
     };
 
     Pipeline(int channelId, const Config &config, QObject *parent = nullptr);
@@ -69,16 +77,10 @@ public:
     bool isRunning() const { return running_.load(); }
     int channelId() const { return channelId_; }
 
-    /// 注入所有通道共享的 V2D BGR 池（由 PipelineManager 持有）及槽位总数
-    void setBgrPool(BgrPool *pool, int slotCount) {
-        sharedBgrPool_ = pool;
-        bgrSlotCount_ = slotCount;
-    }
-
 signals:
     /// 显示通路：每帧都发射，携带解码出的 NV12 原始帧（用于直接显示）
     void displayFrameReady(int channelId, const YuvFrame &frame);
-    /// 算法通路：按降频策略发射，携带待推理的 BGR 帧
+    /// 算法通路：按降频策略发射，携带待推理帧的 NV12 dmabuf 信息
     void frameProcessed(const Pipeline::FrameResult &result);
     void errorOccurred(int channelId, const QString &error);
 
@@ -86,17 +88,6 @@ private:
     // MPP StreamManager frame callback
     static int frameCallback(StreamFrameInfo *frame, void *userData);
     void onFrame(StreamFrameInfo *frame, std::function<void()> release = {});
-
-    // 前处理
-    cv::Mat preprocess(const cv::Mat &inputBGR);
-    cv::Mat letterboxResize(const cv::Mat &src, int targetW, int targetH,
-                            cv::Scalar padColor, float &scale, int &padX, int &padY);
-
-    // 后处理
-    std::vector<DetectionResult> postprocess(
-        const std::vector<DetectionResult> &rawDetections,
-        float scale, int padX, int padY,
-        int origWidth, int origHeight);
 
     int channelId_;
     const Config &config_;
@@ -107,18 +98,9 @@ private:
     // File source (for local video file decoding + loop)
     std::unique_ptr<FileSource> fileSource_;
 
-    // Letterbox逆变换参数 (每帧更新)
-    float letterboxScale_ = 1.0f;
-    int letterboxPadX_ = 0;
-    int letterboxPadY_ = 0;
-
     // 算法通路降频：每 inferStride_ 帧送一次推理 (1=每帧, 3=每3帧推一次)
     int inferStride_ = 1;
     uint64_t inferCounter_ = 0;
-
-    // 共享 V2D BGR 池（所属权在 PipelineManager），所有通道共用一个池
-    BgrPool *sharedBgrPool_ = nullptr;
-    int bgrSlotCount_ = kBgrSlots;
 };
 
 // 队列连接(跨线程信号槽)所需的元类型注册声明

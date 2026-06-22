@@ -70,5 +70,11 @@ int main(int argc, char *argv[])
     }
 
     app.show();
+
+    // 无界面(SSH/纯统计)场景下可设 YOLO_AUTOSTART=1 启动后自动开跑，免去点击"开始"。
+    if (qEnvironmentVariableIsSet("YOLO_AUTOSTART")) {
+        app.onStart();
+    }
+
     return qtApp.exec();
 }

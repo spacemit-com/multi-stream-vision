@@ -78,6 +78,7 @@ set(UI_SOURCES
 
 set(UTILS_SOURCES
     src/utils/frame_converter.cpp
+    src/utils/nv12_opencl_preprocessor.cpp
     src/utils/logger.cpp
 )
 
@@ -110,6 +111,8 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     ${MPP_LIB}
     ${ONNXRUNTIME_LIB}
     ${SPACEMIT_EP_LIB}
+    OpenCL
+    dl
     yaml-cpp
     pthread
 )

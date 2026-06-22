@@ -30,6 +30,7 @@ void ControlPanel::setupUi()
     layoutCombo_ = new QComboBox(this);
     layoutCombo_->addItem("4路 (2×2)", 4);
     layoutCombo_->addItem("9路 (3×3)", 9);
+    layoutCombo_->addItem("12路 (4×3)", 12);
     layoutCombo_->addItem("16路 (4×4)", 16);
     // Set current
     int idx = layoutCombo_->findData(config_.streams().layout);

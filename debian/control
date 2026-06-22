@@ -5,17 +5,15 @@ Maintainer: SpacemiT <dev@spacemit.com>
 Build-Depends: cmake,
                debhelper (>=11~),
                qtbase5-dev,
-               libopencv-dev | opencv-spacemit,
+               opencv-spacemit,
                libyaml-cpp-dev,
-               spacemit-mpp-dev | libmpp-dev
+               libgles2-mesa-dev
 Standards-Version: 4.5.1
 
 Package: yolo-demo
 Architecture: any
 Depends: ${shlibs:Depends},
          ${misc:Depends},
-         spacemit-mpp | libmpp,
-         spacemit-vision | libvision,
          k1x-vpu-firmware | k3x-vpu-firmware
 Description: Multi-channel YOLO inference demo
  A Qt-based application for real-time multi-channel YOLO object
