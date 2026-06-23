@@ -45,7 +45,6 @@ struct InferenceConfig {
                             // 约束: numSessions * intraThreads <= TCM 块数(8)，否则
                             // EP 的 TcmBufGuard 分配失败抛异常导致进程崩溃
     std::vector<std::string> providers = {"SpaceMITExecutionProvider"};
-    int skipFrames = 0;
     int queueSize = 2;
     int inferFps = 0;       // 算法目标帧率(0=每解码帧都推理); <decode_fps 时降频跳帧
 };
@@ -83,7 +82,6 @@ public:
     Config() = default;
 
     bool load(const std::string &path);
-    bool save(const std::string &path) const;
 
     // Getters
     const StreamsConfig &streams() const { return streams_; }

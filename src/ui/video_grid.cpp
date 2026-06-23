@@ -56,8 +56,6 @@ void VideoGrid::rebuildGrid()
 
     // Determine grid dimensions
     int cols = static_cast<int>(std::ceil(std::sqrt(layout_)));
-    int rows = static_cast<int>(std::ceil(static_cast<float>(layout_) / cols));
-    (void)rows;
 
     // Create widgets
     for (int i = 0; i < layout_; i++) {

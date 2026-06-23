@@ -207,7 +207,6 @@ bool FileSource::initMpp()
 void FileSource::deinitMpp()
 {
     if (vdecChnId_ >= 0) {
-        //VDEC_Flush(vdecChnId_);
         VDEC_DisableChn(vdecChnId_);
         VDEC_DestroyChn(vdecChnId_);
         vdecChnId_ = -1;
@@ -248,8 +247,6 @@ void FileSource::decodeLoop()
                          "] EOF reached, looping...");
                 // Seek to beginning for loop playback
                 Demux_Seek(static_cast<DemuxCtx *>(demuxCtx_), 0);
-                //VDEC_Flush(vdecChnId_);
-                //VDEC_Reset(vdecChnId_);
                 continue;
             } else {
                 LOG_INFO("FileSource[" + std::to_string(channelId_) +

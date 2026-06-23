@@ -3,7 +3,6 @@
 #include <QPainter>
 #include <QPen>
 #include <QFont>
-#include <QFontMetrics>
 
 // 全屏四边形顶点: pos.xy (NDC) + tex.uv
 // tex.v 翻转，使纹理原点(左上)与屏幕一致
@@ -237,7 +236,8 @@ void GLVideoWidget::paintGL()
         drawDetectionsOverlay(painter);
     }
     painter.setPen(QColor(255, 255, 255, 200));
-    painter.setFont(QFont("sans-serif", 10, QFont::Bold));
+    static const QFont kChFont("sans-serif", 10, QFont::Bold);
+    painter.setFont(kChFont);
     painter.drawText(dispOffsetX_ + 4, dispOffsetY_ + 16,
                      QString("CH %1").arg(channelId_));
     painter.end();
@@ -245,36 +245,16 @@ void GLVideoWidget::paintGL()
 
 void GLVideoWidget::drawDetectionsOverlay(QPainter &painter)
 {
-    QFont labelFont("sans-serif", 9);
-    painter.setFont(labelFont);
-    QFontMetrics fm(labelFont);
-
+    painter.setBrush(Qt::NoBrush);
     for (const auto &det : detections_) {
-        QColor color = getClassColor(det.classId);
-
         // 检测框坐标 (原始帧空间) → 显示空间
         float x = dispOffsetX_ + det.x1 * dispScale_;
         float y = dispOffsetY_ + det.y1 * dispScale_;
         float w = (det.x2 - det.x1) * dispScale_;
         float h = (det.y2 - det.y1) * dispScale_;
 
-        QPen pen(color, 2);
-        painter.setPen(pen);
-        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(getClassColor(det.classId), 2));
         painter.drawRect(QRectF(x, y, w, h));
-
-        QString label = QString("%1 %2%")
-            .arg(QString::fromStdString(det.label))
-            .arg(static_cast<int>(det.score * 100));
-        int textW = fm.horizontalAdvance(label) + 6;
-        int textH = fm.height() + 4;
-
-        painter.setBrush(color);
-        painter.setPen(Qt::NoPen);
-        painter.drawRect(QRectF(x, y - textH, textW, textH));
-
-        painter.setPen(Qt::white);
-        painter.drawText(QPointF(x + 3, y - 4), label);
     }
 }
 

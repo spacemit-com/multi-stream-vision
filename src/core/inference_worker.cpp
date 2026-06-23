@@ -29,16 +29,7 @@ void InferenceWorker::submitInfer(const std::shared_ptr<Ort::Session> &session,
                                   const Pipeline::FrameResult &frameResult,
                                   ResultCallback callback)
 {
-    // Skip frame logic
-    if (config_.inference().skipFrames > 0) {
-        skipCounter_++;
-        if (skipCounter_ <= config_.inference().skipFrames) {
-            callback(InferResult{});
-            return;
-        }
-        skipCounter_ = 0;
-    }
-
+    // 降频已由 Pipeline::inferStride_ 统一处理，这里不再重复跳帧。
     if (!session) { callback(InferResult{}); return; }
 
     const auto &preCfg = config_.preprocess();

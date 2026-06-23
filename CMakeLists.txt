@@ -70,14 +70,12 @@ set(CORE_SOURCES
 set(UI_SOURCES
     src/ui/main_window.cpp
     src/ui/video_grid.cpp
-    src/ui/video_widget.cpp
     src/ui/gl_video_widget.cpp
     src/ui/control_panel.cpp
     src/ui/stats_panel.cpp
 )
 
 set(UTILS_SOURCES
-    src/utils/frame_converter.cpp
     src/utils/nv12_opencl_preprocessor.cpp
     src/utils/logger.cpp
 )

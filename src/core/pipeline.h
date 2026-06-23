@@ -8,7 +8,6 @@
 #include <opencv2/core.hpp>
 #include "app/config.h"
 #include "core/yuv_frame.h"
-#include "utils/frame_converter.h"
 
 // Forward declarations for MPP types
 struct StreamFrameInfo;

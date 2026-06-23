@@ -57,14 +57,10 @@ private:
     const Config &config_;
     std::string inputName_;
     std::string outputName_;
-    int skipCounter_ = 0;
 
     std::thread postThread_;
     std::queue<PostTask> postQueue_;
     std::mutex postMutex_;
     std::condition_variable postCv_;
     bool postRunning_ = false;
-
-    std::chrono::high_resolution_clock::time_point lastInferTime_;
-    bool hasLastInfer_ = false;
 };

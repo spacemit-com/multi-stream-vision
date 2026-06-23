@@ -27,9 +27,7 @@ public:
     bool init();
     bool switchModel(const std::string &modelId);
 
-    std::vector<ModelInfo> availableModels() const;
     const ModelInfo *currentModel() const;
-    bool isModelAvailable(const std::string &modelId) const;
 
 private:
     void scanModels();

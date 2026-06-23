@@ -32,7 +32,6 @@ bool Config::load(const std::string &path)
             inference_.numThreads = node["num_threads"].as<int>(8);
             inference_.numSessions = node["num_sessions"].as<int>(4);
             inference_.intraThreads = node["intra_threads"].as<int>(2);
-            inference_.skipFrames = node["skip_frames"].as<int>(0);
             inference_.queueSize = node["queue_size"].as<int>(2);
             inference_.inferFps = node["infer_fps"].as<int>(0);
             if (node["providers"]) {
@@ -115,36 +114,3 @@ bool Config::load(const std::string &path)
     }
 }
 
-bool Config::save(const std::string &path) const
-{
-    try {
-        YAML::Emitter out;
-        out << YAML::BeginMap;
-
-        // Streams
-        out << YAML::Key << "streams" << YAML::Value << YAML::BeginMap;
-        out << YAML::Key << "layout" << YAML::Value << streams_.layout;
-        out << YAML::Key << "sources" << YAML::Value << YAML::BeginSeq;
-        for (const auto &s : streams_.sources) {
-            out << s;
-        }
-        out << YAML::EndSeq;
-        out << YAML::EndMap;
-
-        // Model
-        out << YAML::Key << "model" << YAML::Value << YAML::BeginMap;
-        out << YAML::Key << "id" << YAML::Value << model_.id;
-        out << YAML::Key << "conf_threshold" << YAML::Value << model_.confThreshold;
-        out << YAML::Key << "iou_threshold" << YAML::Value << model_.iouThreshold;
-        out << YAML::EndMap;
-
-        out << YAML::EndMap;
-
-        std::ofstream fout(path);
-        fout << out.c_str();
-        return true;
-    } catch (const std::exception &e) {
-        LOG_ERROR("Failed to save config: " + std::string(e.what()));
-        return false;
-    }
-}

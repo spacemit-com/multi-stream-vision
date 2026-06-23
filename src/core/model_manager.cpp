@@ -79,25 +79,10 @@ bool ModelManager::switchModel(const std::string &modelId)
     return true;
 }
 
-std::vector<ModelManager::ModelInfo> ModelManager::availableModels() const
-{
-    std::vector<ModelInfo> result;
-    for (const auto &[id, info] : models_) {
-        result.push_back(info);
-    }
-    return result;
-}
-
 const ModelManager::ModelInfo *ModelManager::currentModel() const
 {
     auto it = models_.find(currentModelId_);
     return (it != models_.end()) ? &it->second : nullptr;
-}
-
-bool ModelManager::isModelAvailable(const std::string &modelId) const
-{
-    auto it = models_.find(modelId);
-    return it != models_.end() && it->second.downloaded;
 }
 
 bool ModelManager::checkModelExists(const std::string &path) const

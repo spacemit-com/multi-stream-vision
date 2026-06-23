@@ -1,5 +1,4 @@
 #include "pipeline_manager.h"
-#include "utils/frame_converter.h"
 #include "utils/logger.h"
 #include <onnxruntime_cxx_api.h>
 #include "spacemit_ort_env.h"
@@ -280,7 +279,7 @@ void PipelineManager::inferLoop(int sessionId)
 
         auto session = sessions_[sessionId];
         workers_[ch]->submitInfer(session, frame, [this, ch](InferenceWorker::InferResult inferResult) {
-            QMetaObject::invokeMethod(this, [this, ch, inferResult]() {
+            QMetaObject::invokeMethod(this, [this, ch, inferResult = std::move(inferResult)]() {
                 if (ch < static_cast<int>(stats_.size())) {
                     auto &s = stats_[ch];
                     s.frameCount++;

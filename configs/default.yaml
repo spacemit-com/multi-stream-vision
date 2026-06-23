@@ -6,7 +6,7 @@
 # RTSP: rtsp://ip:port/path
 # 文件: /path/to/video.mp4 (支持 mp4/ts/flv)
 streams:
-  layout: 9                        # 布局路数: 4, 9, 16
+  layout: 4                        # 布局路数: 4, 9, 12
   sources:
     - /root/1-1.mp4
     - /root/1-1.mp4

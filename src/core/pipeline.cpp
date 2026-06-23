@@ -1,6 +1,5 @@
 #include "pipeline.h"
 #include "file_source.h"
-#include "utils/frame_converter.h"
 #include "utils/logger.h"
 #include <chrono>
 #include <opencv2/imgproc.hpp>
