@@ -13,7 +13,6 @@ extern "C" {
 #include "sys/sys_type.h"
 #include "sys/sys_api.h"
 #include "sys/vb_api.h"
-#include "stream/mpp_stream_manager.h"  // StreamFrameInfo
 
 // Low-level demux context API (for file seek/loop support)
 typedef struct _DemuxCtx DemuxCtx;
@@ -154,13 +153,10 @@ bool FileSource::initMpp()
         break;
     }
     vdecAttr.eOutputPixelFormat = MPP_PIXEL_FORMAT_NV12;
-    vdecAttr.u32Align = 16;
     vdecAttr.u32Width = videoWidth_;
     vdecAttr.u32Height = videoHeight_;
-    vdecAttr.bIsInterlaced = 0;
+    vdecAttr.u32BufCnt = 10;
     vdecAttr.bIsFrameReordering = 1;
-    vdecAttr.u32RotateDegree = 0;
-    vdecAttr.bDispErrorFrame = 0;
 
     // 启用解码器硬件缩放 — 直接输出模型需要的分辨率
     if (scaleWidth_ > 0 && scaleHeight_ > 0) {
@@ -301,27 +297,23 @@ void FileSource::decodeLoop()
             continue;
         }
 
-        // --- 4. Construct StreamFrameInfo and invoke callback ---
+        // --- 4. Construct DecodedFrame and invoke callback ---
         if (frameCallback_) {
-            StreamFrameInfo sfi;
-            memset(&sfi, 0, sizeof(sfi));
-            sfi.streamId = channelId_;
-            sfi.frameIndex = frameIndex++;
+            DecodedFrame decoded;
             // Width/height from VDEC output frame info
-            sfi.width = frameInfo.stVdecFrameInfo.stCommFrameInfo.u32Width;
-            sfi.height = frameInfo.stVdecFrameInfo.stCommFrameInfo.u32Height;
-            if (sfi.width == 0) sfi.width = videoWidth_;
-            if (sfi.height == 0) sfi.height = videoHeight_;
-            sfi.pts = frameInfo.stVFrame.u64PTS;
-            sfi.dmaFd = static_cast<uint32_t>(frameInfo.stVFrame.u32Fd[0]);
-            sfi.virAddr = reinterpret_cast<void *>(frameInfo.stVFrame.ulPlaneVirAddr[0]);
-            sfi.stride = frameInfo.stVFrame.u32PlaneStride[0];
-            sfi.bufferId = frameInfo.ulBufferId;
-            sfi.useOutputFrame = 0;
+            decoded.width = frameInfo.stVdecFrameInfo.stCommFrameInfo.u32Width;
+            decoded.height = frameInfo.stVdecFrameInfo.stCommFrameInfo.u32Height;
+            if (decoded.width == 0) decoded.width = videoWidth_;
+            if (decoded.height == 0) decoded.height = videoHeight_;
+            decoded.pts = frameInfo.stVFrame.u64PTS;
+            decoded.dmaFd = static_cast<int>(frameInfo.stVFrame.u32Fd[0]);
+            decoded.virAddr = reinterpret_cast<void *>(frameInfo.stVFrame.ulPlaneVirAddr[0]);
+            decoded.stride = frameInfo.stVFrame.u32PlaneStride[0];
+            ++frameIndex;
 
             int chnId = vdecChnId_;
             uint64_t bufId = frameInfo.ulBufferId;
-            frameCallback_(&sfi, [chnId, bufId]() {
+            frameCallback_(decoded, [chnId, bufId]() {
                 VDEC_ReleaseFrame(chnId, bufId);
             });
         }

@@ -29,14 +29,13 @@ void InferenceWorker::submitInfer(const std::shared_ptr<Ort::Session> &session,
                                   const Pipeline::FrameResult &frameResult,
                                   ResultCallback callback)
 {
-    // 降频已由 Pipeline::inferStride_ 统一处理，这里不再重复跳帧。
     if (!session) { callback(InferResult{}); return; }
 
     const auto &preCfg = config_.preprocess();
     const int inputW = preCfg.imageWidth;
     const int inputH = preCfg.imageHeight;
 
-    // 前处理由各路 GPU OpenCL 前处理线程产出，这里直接用预处理张量(无 CPU 回退)；
+    // 前处理由各路 GPU OpenCL 前处理线程产出，这里直接用预处理张量
     // 缺张量则直接跳过该帧。
     const int origW = frameResult.origWidth  > 0 ? frameResult.origWidth  : inputW;
     const int origH = frameResult.origHeight > 0 ? frameResult.origHeight : inputH;
@@ -44,8 +43,6 @@ void InferenceWorker::submitInfer(const std::shared_ptr<Ort::Session> &session,
         callback(InferResult{}); return;
     }
 
-    // 推理+取输出包在 try 内：高负载下 ORT/EP/OpenCV 偶发抛 std::runtime_error
-    // 等异常，若逃逸到 worker 线程外会触发 std::terminate（曾致 12 路压测崩溃）。
     PostTask task;
     try {
         cv::Mat blob = frameResult.preprocessed;
@@ -198,7 +195,6 @@ void InferenceWorker::postLoop()
 
         task.callback(std::move(result));
       } catch (const std::exception &e) {
-        // 后处理(NMS/越界等)异常同样兜底，丢弃该帧结果，绝不崩进程。
         LOG_WARN("Postprocess failed (ch=" + std::to_string(channelId_) +
                  "): " + e.what());
         if (task.callback) task.callback(InferResult{});

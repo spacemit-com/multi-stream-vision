@@ -4,13 +4,6 @@
 #include <chrono>
 #include <opencv2/imgproc.hpp>
 
-// MPP headers (undef MIN/MAX to avoid redefinition with OpenCV)
-#undef MIN
-#undef MAX
-extern "C" {
-#include "stream/mpp_stream_manager.h"
-}
-
 Pipeline::Pipeline(int channelId, const Config &config, QObject *parent)
     : QObject(parent)
     , channelId_(channelId)
@@ -48,7 +41,7 @@ bool Pipeline::start(const std::string &source)
         const int scaleH = 360;
         fileSource_ = std::make_unique<FileSource>(channelId_, source, decodeFps, true,
                                                    scaleW, scaleH);
-        fileSource_->setFrameCallback([this](StreamFrameInfo *frame, std::function<void()> release) {
+        fileSource_->setFrameCallback([this](const DecodedFrame &frame, std::function<void()> release) {
             this->onFrame(frame, std::move(release));
         });
         if (!fileSource_->start()) {
@@ -80,44 +73,35 @@ void Pipeline::stop()
     LOG_INFO("Pipeline[" + std::to_string(channelId_) + "] stopped");
 }
 
-int Pipeline::frameCallback(StreamFrameInfo *frame, void *userData)
-{
-    auto *self = static_cast<Pipeline *>(userData);
-    if (self && self->running_) {
-        self->onFrame(frame);
-    }
-    return 0;
-}
-
-void Pipeline::onFrame(StreamFrameInfo *frame, std::function<void()> release)
+void Pipeline::onFrame(const DecodedFrame &frame, std::function<void()> release)
 {
     if (!running_) return;
 
     const uint64_t frameId = frameCount_++;
-    const int width = static_cast<int>(frame->width);
-    const int height = static_cast<int>(frame->height);
-    const int stride = frame->stride > 0 ? static_cast<int>(frame->stride) : width;
+    const int width = static_cast<int>(frame.width);
+    const int height = static_cast<int>(frame.height);
+    const int stride = frame.stride > 0 ? static_cast<int>(frame.stride) : width;
     std::shared_ptr<void> nv12Guard;
     if (release) {
         nv12Guard = std::shared_ptr<void>(
-            frame->virAddr,
+            frame.virAddr,
             [rel = std::move(release)](void *) mutable { if (rel) rel(); });
     }
     // ===== 显示通路：零拷贝包装 NV12，释放延迟到 YuvFrame 析构 =====
-    if (frame->virAddr != nullptr) {
+    if (frame.virAddr != nullptr) {
         YuvFrame yuv;
         if (stride == width) {
             yuv.width = width;
             yuv.height = height;
             yuv.frameId = frameId;
-            yuv.pts = frame->pts;
+            yuv.pts = frame.pts;
             yuv.data = std::shared_ptr<uint8_t[]>(
-                static_cast<uint8_t *>(frame->virAddr),
+                static_cast<uint8_t *>(frame.virAddr),
                 [guard = nv12Guard](uint8_t *) mutable { guard.reset(); });
         } else {
             yuv = YuvFrame::copyFromNV12(
-                static_cast<const uint8_t *>(frame->virAddr),
-                stride, width, height, frameId, frame->pts);
+                static_cast<const uint8_t *>(frame.virAddr),
+                stride, width, height, frameId, frame.pts);
         }
         if (yuv.isValid()) {
             emit displayFrameReady(channelId_, yuv);
@@ -136,7 +120,7 @@ void Pipeline::onFrame(StreamFrameInfo *frame, std::function<void()> release)
     }
     FrameResult result;
     result.channelId = channelId_;
-    result.nv12DmaFd = static_cast<int>(frame->dmaFd);
+    result.nv12DmaFd = frame.dmaFd;
     result.nv12Width = width;
     result.nv12Height = height;
     result.nv12Stride = stride;

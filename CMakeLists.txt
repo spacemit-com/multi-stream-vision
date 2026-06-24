@@ -26,27 +26,21 @@ if(NOT MPP_LIB)
     message(FATAL_ERROR "libmpp.so not found. Install spacemit-mpp package.")
 endif()
 
-set(MPP_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../mpp/include"
+set(MPP_INCLUDE_DIR "/usr/include"
     CACHE PATH "MPP include directory")
 
 # ONNX Runtime
-set(ONNXRUNTIME_ROOT "/root/media/spacemit-ort.riscv64.2.0.3" CACHE PATH "ONNX Runtime install prefix")
 find_path(ONNXRUNTIME_INCLUDE_DIR NAMES onnxruntime_cxx_api.h
-    HINTS ${ONNXRUNTIME_ROOT}/include
-          ${ONNXRUNTIME_ROOT}/include/onnxruntime
-          ${ONNXRUNTIME_ROOT}/include/onnxruntime/core/session)
-find_library(ONNXRUNTIME_LIB NAMES onnxruntime
-    HINTS ${ONNXRUNTIME_ROOT}/lib ${ONNXRUNTIME_ROOT}/lib64)
+    PATH_SUFFIXES onnxruntime onnxruntime/core/session)
+find_library(ONNXRUNTIME_LIB NAMES onnxruntime)
 if(NOT ONNXRUNTIME_INCLUDE_DIR OR NOT ONNXRUNTIME_LIB)
-    message(FATAL_ERROR "ONNX Runtime not found. Set -DONNXRUNTIME_ROOT=<path>")
+    message(FATAL_ERROR "ONNX Runtime not found. Install the system ONNX Runtime package.")
 endif()
 find_path(SPACEMIT_ORT_INCLUDE_DIR NAMES spacemit_ort_env.h
-    HINTS ${ONNXRUNTIME_ROOT}/include /usr/include /usr/local/include
     PATH_SUFFIXES onnxruntime)
-find_library(SPACEMIT_EP_LIB NAMES spacemit_ep  # ← 改成实际库名（去掉lib前缀和.so后缀）
-    HINTS ${ONNXRUNTIME_ROOT}/lib ${ONNXRUNTIME_ROOT}/lib64)
+find_library(SPACEMIT_EP_LIB NAMES spacemit_ep)
 if(NOT SPACEMIT_EP_LIB)
-    message(FATAL_ERROR "SpaceMIT EP lib not found in ${ONNXRUNTIME_ROOT}/lib")
+    message(FATAL_ERROR "SpaceMIT EP lib not found. Install the system spacemit_ep package.")
 endif()
 
 # ============================================================================

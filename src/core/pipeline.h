@@ -9,8 +9,7 @@
 #include "app/config.h"
 #include "core/yuv_frame.h"
 
-// Forward declarations for MPP types
-struct StreamFrameInfo;
+struct DecodedFrame;
 class FileSource;
 
 /**
@@ -84,9 +83,7 @@ signals:
     void errorOccurred(int channelId, const QString &error);
 
 private:
-    // MPP StreamManager frame callback
-    static int frameCallback(StreamFrameInfo *frame, void *userData);
-    void onFrame(StreamFrameInfo *frame, std::function<void()> release = {});
+    void onFrame(const DecodedFrame &frame, std::function<void()> release = {});
 
     int channelId_;
     const Config &config_;

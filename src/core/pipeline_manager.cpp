@@ -60,7 +60,6 @@ bool PipelineManager::start(int numChannels)
     const int intraThreads = std::max(1, config_.inference().intraThreads);
     static Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "yolo-demo");
 
-    // TCM 块数有限(本板 8 块)，numSessions*intraThreads 超出会导致 EP 抛异常崩溃。
     if (numSessions * intraThreads > 8) {
         LOG_WARN("num_sessions(" + std::to_string(numSessions) + ") * intra_threads(" +
                  std::to_string(intraThreads) + ") > 8 TCM blocks; EP 可能因 TCM 耗尽崩溃");
@@ -88,10 +87,6 @@ bool PipelineManager::start(int numChannels)
         workers_.push_back(std::move(worker));
     }
 
-    // OpenCL 张量池槽位：每路一个独立前处理线程，最坏情况 count 个线程同时在
-    // preprocess()→clone 之间各持一槽，故按 count 配槽避免"tensor pool exhausted"丢帧。
-    // 输出随即 clone 到堆并释放 CMA 槽，槽位是短暂周转的，不像每路缓存张量那样常驻；
-    // 12 路时 12 槽≈56MB，叠加 12 路解码 VB 池(~437MB)仍在 512MB CMA 内(实测余~18MB)。
     const int tensorSlotCount = std::max(numSessions + 4, count);
 
     openClPreprocessor_ = std::make_unique<Nv12OpenClPreprocessor>();
@@ -188,7 +183,7 @@ void PipelineManager::stop()
 }
 
 // 直连槽：运行在产出该帧的解码线程上。只做极轻的入队(把 NV12 帧塞进本通道输入队列，
-// 深度1 替换最新)，绝不在此做前处理 → 解码线程不被阻塞，解码/显示跑满源帧率。
+// 深度1 替换最新)，不在此做前处理 → 解码线程不被阻塞，解码/显示跑满源帧率。
 void PipelineManager::onFrameProcessed(const Pipeline::FrameResult &result)
 {
     int ch = result.channelId;

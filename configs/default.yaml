@@ -39,7 +39,7 @@ inference:
     - SpaceMITExecutionProvider
   skip_frames: 0                   # 跳帧数(0=每帧都推理)
   queue_size: 2                    # 每路推理队列大小(防积压)
-  infer_fps: 10                    # 算法目标帧率; stride=decode_fps/infer_fps 降频, 只对被选中帧做前处理+推理
+  infer_fps: 25                    # 算法目标帧率; stride=decode_fps/infer_fps 降频, 只对被选中帧做前处理+推理
 
 # 前处理配置
 preprocess:

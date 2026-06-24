@@ -1,30 +1,37 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
 #include <thread>
 
-// Forward declarations for MPP types
-struct StreamFrameInfo;
+struct DecodedFrame {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t stride = 0;
+    uint64_t pts = 0;
+    int dmaFd = -1;
+    void *virAddr = nullptr;
+};
 
 /**
  * @brief 本地视频文件解码源
  *
  * 封装 MPP DEMUX (DEMUX_INPUT_FILE) + VDEC 解码管线，
  * 将本地视频文件（MP4/TS/FLV）解码为 NV12 帧，
- * 通过回调以 StreamFrameInfo 格式输出，与 StreamManager 兼容。
+ * 通过回调输出工程内部的 DecodedFrame，避免依赖非公开 StreamManager 头文件。
  *
  * 支持循环播放：文件播放到 EOF 后自动 seek 到开头重新播放。
  * 支持帧率控制：按指定 FPS 节流输出。
  *
- * 数据流: 本地文件 → DEMUX → VDEC → StreamFrameInfo回调 → Pipeline::onFrame()
+ * 数据流: 本地文件 → DEMUX → VDEC → DecodedFrame回调 → Pipeline::onFrame()
  */
 class FileSource {
 public:
     /// 帧回调：frame 指针 + 释放函数（调用者负责在帧数据使用完毕后触发）
-    using FrameCallback = std::function<void(StreamFrameInfo *frame, std::function<void()> release)>;
+    using FrameCallback = std::function<void(const DecodedFrame &frame, std::function<void()> release)>;
 
     /**
      * @brief 构造文件源
