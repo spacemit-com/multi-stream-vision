@@ -5,7 +5,7 @@ Maintainer: SpacemiT <dev@spacemit.com>
 Build-Depends: cmake,
                debhelper (>=11~),
                qtbase5-dev,
-               opencv-spacemit,
+               libopencv-dev,
                libyaml-cpp-dev,
                libgles2-mesa-dev
 Standards-Version: 4.5.1

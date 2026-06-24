@@ -15,7 +15,7 @@ set(CMAKE_AUTOUIC ON)
 find_package(Qt5 REQUIRED COMPONENTS Widgets Core Gui OpenGL)
 
 # OpenCV (spacemit variant)
-find_package(OpenCV REQUIRED HINTS /opt/opencv-spacemit/lib/cmake/opencv4)
+find_package(OpenCV REQUIRED)
 
 # yaml-cpp for config parsing
 find_package(yaml-cpp REQUIRED)
@@ -115,5 +115,3 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
 
 install(TARGETS ${PROJECT_NAME} DESTINATION bin)
 install(DIRECTORY configs/ DESTINATION share/${PROJECT_NAME}/configs)
-install(FILES resources/icons/yolo-demo.png DESTINATION share/icons/hicolor/128x128/apps)
-install(FILES debian/yolo-demo.desktop DESTINATION share/applications)
