@@ -74,7 +74,8 @@ bool FileSource::start()
 
 void FileSource::stop()
 {
-    if (!running_) return;
+    const bool hasResources = running_ || decodeThread_ || vdecChnId_ >= 0 || demuxCtx_ != nullptr;
+    if (!hasResources) return;
 
     running_ = false;
 

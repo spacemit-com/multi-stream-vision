@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <string>
 #include <functional>
@@ -48,7 +49,7 @@ public:
 
     struct FrameResult {
         int channelId;
-        cv::Mat preprocessed;                   // 前处理后的 NCHW float 张量(前处理线程产出)
+        cv::Mat preprocessed;                   // Preprocessed NCHW float tensor.
         int nv12DmaFd = -1;
         int nv12Width = 0;
         int nv12Height = 0;
@@ -59,12 +60,24 @@ public:
         int letterboxPadX = 0;
         int letterboxPadY = 0;
         std::vector<DetectionResult> detections;
+        float decodeQueueMs = 0;
+        float preprocessWaitMs = 0;
         float preprocessMs = 0;
+        float inferQueueMs = 0;
+        float sessionIdleMs = 0;
+        int runActive = 0;
         float inferMs = 0;
+        float outputCopyMs = 0;
         float postprocessMs = 0;
         float totalMs = 0;
         uint64_t frameId = 0;
+        // Keeps the decoded NV12 buffer alive only until preprocessing finishes.
+        // Display frames use an independent copy so Qt queued UI events cannot
+        // hold VDEC buffers during stop/layout switch.
         std::shared_ptr<void> nv12Guard;
+        std::shared_ptr<void> tensorGuard;
+        std::chrono::steady_clock::time_point algorithmQueuedAt;
+        std::chrono::steady_clock::time_point readyQueuedAt;
     };
 
     Pipeline(int channelId, const Config &config, QObject *parent = nullptr);
@@ -97,6 +110,9 @@ private:
     // 算法通路降频：每 inferStride_ 帧送一次推理 (1=每帧, 3=每3帧推一次)
     int inferStride_ = 1;
     uint64_t inferCounter_ = 0;
+    uint64_t decodedStatCount_ = 0;
+    uint64_t algorithmStatCount_ = 0;
+    std::chrono::steady_clock::time_point lastPipelineStatTime_;
 };
 
 // 队列连接(跨线程信号槽)所需的元类型注册声明

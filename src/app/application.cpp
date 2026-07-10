@@ -83,6 +83,8 @@ void Application::connectSignals()
     // PipelineManager → UI
     connect(pipelineManager_.get(), &PipelineManager::displayFrameReady,
             mainWindow_.get(), &MainWindow::onDisplayFrameReady);
+    connect(pipelineManager_.get(), &PipelineManager::displayFramesCleared,
+            mainWindow_.get(), &MainWindow::clearDisplayFrames);
     connect(pipelineManager_.get(), &PipelineManager::detectionsReady,
             mainWindow_.get(), &MainWindow::onDetectionsReady);
     connect(pipelineManager_.get(), &PipelineManager::statsUpdated,

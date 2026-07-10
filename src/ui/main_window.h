@@ -23,6 +23,7 @@ public:
 
     void setLayout(int layout);
     void setDisplayMode(const QString &mode);
+    void clearDisplayFrames();
 
 signals:
     void layoutChangeRequested(int layout);

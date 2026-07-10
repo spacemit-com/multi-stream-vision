@@ -32,8 +32,8 @@ model:
 # 推理配置
 inference:
   num_threads: 8                   # ONNX推理线程数
-  num_sessions: 4                  # 并行 ORT Session 数量
-  intra_threads: 2                 # 每Session算子内并行线程数; num_sessions*intra_threads<=8(TCM块数)
+  num_sessions: 8                  # 并行 ORT Session 数量
+  intra_threads: 1                 # 每Session算子内并行线程数; num_sessions*intra_threads<=8(TCM块数)
                                    #   前处理为每路一个独立线程(GPU OpenCL)，不可配置
   providers:
     - SpaceMITExecutionProvider

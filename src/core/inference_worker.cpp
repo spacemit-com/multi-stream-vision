@@ -5,14 +5,32 @@
 
 InferenceWorker::InferenceWorker(int channelId, const Config &config,
                                  const std::string &inputName,
-                                 const std::string &outputName)
+                                 const std::string &outputName,
+                                 const std::vector<int64_t> &outputShape)
     : channelId_(channelId)
     , config_(config)
     , inputName_(inputName)
     , outputName_(outputName)
+    , outputShape_(outputShape)
     , postRunning_(true)
     , postThread_(&InferenceWorker::postLoop, this)
 {
+    bool fixedOutput = outputShape_.size() == 3;
+    size_t elementCount = 1;
+    for (int64_t dim : outputShape_) {
+        if (dim <= 0) {
+            fixedOutput = false;
+            break;
+        }
+        elementCount *= static_cast<size_t>(dim);
+    }
+    if (fixedOutput) {
+        outputElementCount_ = elementCount;
+        outputSlots_.resize(4);
+        for (auto &slot : outputSlots_) {
+            slot.data.resize(outputElementCount_);
+        }
+    }
 }
 
 InferenceWorker::~InferenceWorker()
@@ -44,6 +62,11 @@ void InferenceWorker::submitInfer(const std::shared_ptr<Ort::Session> &session,
     }
 
     PostTask task;
+    task.decodeQueueMs = frameResult.decodeQueueMs;
+    task.preprocessWaitMs = frameResult.preprocessWaitMs;
+    task.inferQueueMs = frameResult.inferQueueMs;
+    task.sessionIdleMs = frameResult.sessionIdleMs;
+    task.runActive = frameResult.runActive;
     try {
         cv::Mat blob = frameResult.preprocessed;
         float preprocessMs = frameResult.preprocessMs;
@@ -58,20 +81,74 @@ void InferenceWorker::submitInfer(const std::shared_ptr<Ort::Session> &session,
 
         const char *inNames[]  = {inputName_.c_str()};
         const char *outNames[] = {outputName_.c_str()};
-        std::vector<Ort::Value> outputs =
-            session->Run(Ort::RunOptions{nullptr},
-                         inNames, &inputTensor, 1,
-                         outNames, 1);
+        int outputSlotIdx = -1;
+        OutputSlot *outputSlot = nullptr;
+        if (outputElementCount_ > 0) {
+            std::lock_guard<std::mutex> lk(outputMutex_);
+            for (int i = 0; i < static_cast<int>(outputSlots_.size()); ++i) {
+                if (!outputSlots_[i].inUse) {
+                    outputSlots_[i].inUse = true;
+                    outputSlotIdx = i;
+                    outputSlot = &outputSlots_[i];
+                    break;
+                }
+            }
+        }
+
+        auto tRunStart = std::chrono::high_resolution_clock::now();
+        std::vector<Ort::Value> outputs;
+        if (outputSlot) {
+            auto outputTensor = Ort::Value::CreateTensor<float>(
+                memInfo, outputSlot->data.data(), outputSlot->data.size(),
+                outputShape_.data(), outputShape_.size());
+            tRunStart = std::chrono::high_resolution_clock::now();
+            try {
+                session->Run(Ort::RunOptions{nullptr},
+                             inNames, &inputTensor, 1,
+                             outNames, &outputTensor, 1);
+            } catch (...) {
+                std::lock_guard<std::mutex> lk(outputMutex_);
+                if (outputSlotIdx >= 0 &&
+                    outputSlotIdx < static_cast<int>(outputSlots_.size())) {
+                    outputSlots_[outputSlotIdx].inUse = false;
+                }
+                throw;
+            }
+        } else {
+            tRunStart = std::chrono::high_resolution_clock::now();
+            outputs = session->Run(Ort::RunOptions{nullptr},
+                                   inNames, &inputTensor, 1,
+                                   outNames, 1);
+        }
         auto t2 = std::chrono::high_resolution_clock::now();
         float inferMs = std::chrono::duration<float, std::milli>(t2 - t1).count();
+        float ortSetupMs = std::chrono::duration<float, std::milli>(tRunStart - t1).count();
+        float ortRunMs = std::chrono::duration<float, std::milli>(t2 - tRunStart).count();
 
         // ── 取输出，组装后处理任务 ────────────────────────────────
-        auto shape        = outputs[0].GetTensorTypeAndShapeInfo().GetShape();
-        const float *data = outputs[0].GetTensorData<float>();
-        const int64_t num_out     = shape[1];
-        const int64_t num_anchors = shape[2];
-
-        task.tensorData.assign(data, data + num_out * num_anchors);
+        int64_t num_out = 0;
+        int64_t num_anchors = 0;
+        if (outputSlot) {
+            num_out = outputShape_[1];
+            num_anchors = outputShape_[2];
+            task.outputData = outputSlot->data.data();
+            task.outputGuard = std::shared_ptr<void>(
+                outputSlot->data.data(),
+                [this, outputSlotIdx](void *) {
+                    std::lock_guard<std::mutex> lk(outputMutex_);
+                    if (outputSlotIdx >= 0 &&
+                        outputSlotIdx < static_cast<int>(outputSlots_.size())) {
+                        outputSlots_[outputSlotIdx].inUse = false;
+                    }
+                });
+        } else {
+            auto shape = outputs[0].GetTensorTypeAndShapeInfo().GetShape();
+            num_out = shape[1];
+            num_anchors = shape[2];
+            task.outputs = std::move(outputs);
+            task.outputData = task.outputs[0].GetTensorData<float>();
+        }
+        task.outputCopyMs = 0.0f;
         task.numOut      = num_out;
         task.numAnchors  = num_anchors;
         task.imgCols     = origW;
@@ -81,6 +158,8 @@ void InferenceWorker::submitInfer(const std::shared_ptr<Ort::Session> &session,
         task.letterboxPadY = frameResult.letterboxPadY;
         task.preprocessMs = preprocessMs;
         task.inferMs     = inferMs;
+        task.ortSetupMs = ortSetupMs;
+        task.ortRunMs = ortRunMs;
     } catch (const std::exception &e) {
         LOG_WARN("Inference failed (ch=" + std::to_string(channelId_) +
                  "): " + e.what());
@@ -98,6 +177,9 @@ void InferenceWorker::submitInfer(const std::shared_ptr<Ort::Session> &session,
 
 void InferenceWorker::postLoop()
 {
+    std::vector<float> bestScores;
+    std::vector<int> bestClassIds;
+
     while (true) {
         PostTask task;
         {
@@ -120,26 +202,43 @@ void InferenceWorker::postLoop()
         const float fallbackScaleX = static_cast<float>(task.imgCols) / inputW;
         const float fallbackScaleY = static_cast<float>(task.imgRows) / inputH;
         const bool hasLetterbox = task.letterboxScale > 0.0f;
-        const float *data = task.tensorData.data();
+        const float *data = task.outputData;
 
         std::vector<cv::Rect> cvBoxes;
         std::vector<float>    cvScores;
         std::vector<int>      cvClassIds;
+        bestScores.assign(static_cast<size_t>(num_anchors), -1.f);
+        bestClassIds.assign(static_cast<size_t>(num_anchors), -1);
 
-        for (int64_t a = 0; a < num_anchors; ++a) {
-            float best = -1.f;
-            int cls = -1;
-            if (postCfg.classFilter.empty()) {
-                for (int c = 0; c < num_classes; ++c) {
-                    float s = data[(4 + c) * num_anchors + a];
-                    if (s > best) { best = s; cls = c; }
-                }
-            } else {
-                for (int f : postCfg.classFilter) {
-                    float s = data[(4 + f) * num_anchors + a];
-                    if (s > best) { best = s; cls = f; }
+        if (postCfg.classFilter.empty()) {
+            for (int c = 0; c < num_classes; ++c) {
+                const float *scores = data + (4 + c) * num_anchors;
+                for (int64_t a = 0; a < num_anchors; ++a) {
+                    const size_t idx = static_cast<size_t>(a);
+                    if (scores[a] > bestScores[idx]) {
+                        bestScores[idx] = scores[a];
+                        bestClassIds[idx] = c;
+                    }
                 }
             }
+        } else {
+            for (int f : postCfg.classFilter) {
+                if (f < 0 || f >= num_classes) continue;
+                const float *scores = data + (4 + f) * num_anchors;
+                for (int64_t a = 0; a < num_anchors; ++a) {
+                    const size_t idx = static_cast<size_t>(a);
+                    if (scores[a] > bestScores[idx]) {
+                        bestScores[idx] = scores[a];
+                        bestClassIds[idx] = f;
+                    }
+                }
+            }
+        }
+
+        for (int64_t a = 0; a < num_anchors; ++a) {
+            const size_t idx = static_cast<size_t>(a);
+            float best = bestScores[idx];
+            int cls = bestClassIds[idx];
             if (best < config_.model().confThreshold) continue;
             float cx = data[0 * num_anchors + a], cy = data[1 * num_anchors + a];
             float w  = data[2 * num_anchors + a], h  = data[3 * num_anchors + a];
@@ -174,8 +273,16 @@ void InferenceWorker::postLoop()
                               config_.model().iouThreshold, indices);
 
         InferResult result;
+        result.decodeQueueMs = task.decodeQueueMs;
+        result.preprocessWaitMs = task.preprocessWaitMs;
         result.preprocessMs = task.preprocessMs;
+        result.inferQueueMs = task.inferQueueMs;
+        result.sessionIdleMs = task.sessionIdleMs;
+        result.runActive = task.runActive;
         result.inferMs      = task.inferMs;
+        result.ortSetupMs = task.ortSetupMs;
+        result.ortRunMs = task.ortRunMs;
+        result.outputCopyMs = task.outputCopyMs;
         for (int idx : indices) {
             const auto &r = cvBoxes[idx];
             Pipeline::DetectionResult det;
@@ -191,7 +298,10 @@ void InferenceWorker::postLoop()
 
         auto t3 = std::chrono::high_resolution_clock::now();
         result.postprocessMs = std::chrono::duration<float, std::milli>(t3 - t2).count();
-        result.totalMs = result.preprocessMs + result.inferMs + result.postprocessMs;
+        result.totalMs = result.decodeQueueMs + result.preprocessWaitMs +
+                         result.preprocessMs + result.inferQueueMs +
+                         result.inferMs + result.outputCopyMs +
+                         result.postprocessMs;
 
         task.callback(std::move(result));
       } catch (const std::exception &e) {

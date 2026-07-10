@@ -86,6 +86,11 @@ void MainWindow::setDisplayMode(const QString &mode)
     statsPanel_->setExpanded(!showVideo);
 }
 
+void MainWindow::clearDisplayFrames()
+{
+    videoGrid_->clearDisplayFrames();
+}
+
 void MainWindow::onDisplayFrameReady(int channelId, const YuvFrame &frame)
 {
     videoGrid_->updateDisplayFrame(channelId, frame);

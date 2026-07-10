@@ -32,6 +32,7 @@ public:
 
     /// 底图通路：更新待显示的 NV12 帧 (线程安全，可从信号槽调用)
     void updateFrame(const YuvFrame &frame);
+    void clearFrame();
 
     /// overlay 通路：更新检测框 (与底图解耦，可独立调用)
     void setDetections(const std::vector<Pipeline::DetectionResult> &detections);

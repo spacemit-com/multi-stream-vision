@@ -3,6 +3,7 @@
 #include <QPainter>
 #include <QPen>
 #include <QFont>
+#include <utility>
 
 // 全屏四边形顶点: pos.xy (NDC) + tex.uv
 // tex.v 翻转，使纹理原点(左上)与屏幕一致
@@ -77,6 +78,15 @@ void GLVideoWidget::updateFrame(const YuvFrame &frame)
     update();  // 触发 paintGL (Qt 自动调度到 UI 线程)
 }
 
+void GLVideoWidget::clearFrame()
+{
+    {
+        std::lock_guard<std::mutex> lock(frameMutex_);
+        pendingFrame_ = YuvFrame{};
+        hasNewFrame_ = false;
+    }
+}
+
 void GLVideoWidget::setDetections(const std::vector<Pipeline::DetectionResult> &detections)
 {
     detections_ = detections;
@@ -133,7 +143,8 @@ void GLVideoWidget::uploadTextures()
     {
         std::lock_guard<std::mutex> lock(frameMutex_);
         if (!hasNewFrame_) return;
-        frame = pendingFrame_;   // 持锁拷贝 (shared_ptr, 浅拷贝)
+        frame = std::move(pendingFrame_);
+        pendingFrame_ = YuvFrame{};
         hasNewFrame_ = false;
     }
     if (!frame.isValid()) return;

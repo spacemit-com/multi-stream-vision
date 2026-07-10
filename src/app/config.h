@@ -40,8 +40,8 @@ struct ModelConfig {
 
 struct InferenceConfig {
     int numThreads = 8;
-    int numSessions = 4;    // 并行 ORT Session 数量
-    int intraThreads = 2;   // 每个 Session 的 SpaceMIT EP 算子内并行线程数
+    int numSessions = 8;    // 并行 ORT Session 数量
+    int intraThreads = 1;   // 每个 Session 的 SpaceMIT EP 算子内并行线程数
                             // 约束: numSessions * intraThreads <= TCM 块数(8)，否则
                             // EP 的 TcmBufGuard 分配失败抛异常导致进程崩溃
     std::vector<std::string> providers = {"SpaceMITExecutionProvider"};

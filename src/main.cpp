@@ -1,5 +1,7 @@
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QTimer>
+#include <string>
 #include "app/application.h"
 #include "core/pipeline.h"
 #include "core/yuv_frame.h"
@@ -74,6 +76,27 @@ int main(int argc, char *argv[])
     // 无界面(SSH/纯统计)场景下可设 YOLO_AUTOSTART=1 启动后自动开跑，免去点击"开始"。
     if (qEnvironmentVariableIsSet("YOLO_AUTOSTART")) {
         app.onStart();
+    }
+    bool autoSwitchMsOk = false;
+    bool autoSwitchLayoutOk = false;
+    const int autoSwitchMs = qEnvironmentVariableIntValue("YOLO_AUTOSWITCH_MS", &autoSwitchMsOk);
+    const int autoSwitchLayout =
+        qEnvironmentVariableIntValue("YOLO_AUTOSWITCH_LAYOUT", &autoSwitchLayoutOk);
+    if (autoSwitchMsOk && autoSwitchLayoutOk && autoSwitchMs > 0 && autoSwitchLayout > 0) {
+        QTimer::singleShot(autoSwitchMs, &qtApp, [&app, autoSwitchLayout]() {
+            LOG_INFO("YOLO_AUTOSWITCH_LAYOUT reached, switching to layout " +
+                     std::to_string(autoSwitchLayout));
+            app.onLayoutChanged(autoSwitchLayout);
+        });
+    }
+    bool autoQuitOk = false;
+    const int autoQuitMs = qEnvironmentVariableIntValue("YOLO_AUTOQUIT_MS", &autoQuitOk);
+    if (autoQuitOk && autoQuitMs > 0) {
+        QTimer::singleShot(autoQuitMs, &qtApp, [&]() {
+            LOG_INFO("YOLO_AUTOQUIT_MS reached, stopping pipelines...");
+            app.onStop();
+            qtApp.quit();
+        });
     }
 
     return qtApp.exec();

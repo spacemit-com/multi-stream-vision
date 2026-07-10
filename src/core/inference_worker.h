@@ -17,8 +17,16 @@ class InferenceWorker {
 public:
     struct InferResult {
         std::vector<Pipeline::DetectionResult> detections;
+        float decodeQueueMs = 0;
+        float preprocessWaitMs = 0;
         float preprocessMs = 0;
+        float inferQueueMs = 0;
+        float sessionIdleMs = 0;
+        int runActive = 0;
         float inferMs = 0;
+        float ortSetupMs = 0;
+        float ortRunMs = 0;
+        float outputCopyMs = 0;
         float postprocessMs = 0;
         float totalMs = 0;
     };
@@ -27,7 +35,8 @@ public:
 
     InferenceWorker(int channelId, const Config &config,
                     const std::string &inputName,
-                    const std::string &outputName);
+                    const std::string &outputName,
+                    const std::vector<int64_t> &outputShape);
     ~InferenceWorker();
 
     // 异步提交：推理在调用线程执行，后处理在独立线程执行后回调。
@@ -38,7 +47,9 @@ public:
 
 private:
     struct PostTask {
-        std::vector<float> tensorData;
+        std::vector<Ort::Value> outputs;
+        const float *outputData = nullptr;
+        std::shared_ptr<void> outputGuard;
         int64_t numOut;
         int64_t numAnchors;
         int imgCols;
@@ -46,8 +57,16 @@ private:
         float letterboxScale = 1.0f;
         int letterboxPadX = 0;
         int letterboxPadY = 0;
+        float decodeQueueMs = 0;
+        float preprocessWaitMs = 0;
         float preprocessMs;
+        float inferQueueMs = 0;
+        float sessionIdleMs = 0;
+        int runActive = 0;
         float inferMs;
+        float ortSetupMs = 0;
+        float ortRunMs = 0;
+        float outputCopyMs = 0;
         ResultCallback callback;
     };
 
@@ -57,10 +76,19 @@ private:
     const Config &config_;
     std::string inputName_;
     std::string outputName_;
+    std::vector<int64_t> outputShape_;
+    size_t outputElementCount_ = 0;
 
-    std::thread postThread_;
+    struct OutputSlot {
+        std::vector<float> data;
+        bool inUse = false;
+    };
+    std::vector<OutputSlot> outputSlots_;
+    std::mutex outputMutex_;
+
     std::queue<PostTask> postQueue_;
     std::mutex postMutex_;
     std::condition_variable postCv_;
     bool postRunning_ = false;
+    std::thread postThread_;
 };

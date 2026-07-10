@@ -29,6 +29,13 @@ void VideoGrid::updateDisplayFrame(int channelId, const YuvFrame &frame)
     }
 }
 
+void VideoGrid::clearDisplayFrames()
+{
+    for (auto *w : widgets_) {
+        w->clearFrame();
+    }
+}
+
 void VideoGrid::updateDetections(int channelId,
                                  const std::vector<Pipeline::DetectionResult> &detections)
 {
@@ -47,6 +54,8 @@ void VideoGrid::setDrawDetections(bool enabled)
 
 void VideoGrid::rebuildGrid()
 {
+    clearDisplayFrames();
+
     // Clear existing
     for (auto *w : widgets_) {
         gridLayout_->removeWidget(w);

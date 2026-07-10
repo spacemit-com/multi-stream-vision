@@ -25,6 +25,7 @@ public:
 
     /// 显示通路：更新某路的 YUV 底图 (每帧)
     void updateDisplayFrame(int channelId, const YuvFrame &frame);
+    void clearDisplayFrames();
     /// 算法通路：更新某路的检测框 (降频)
     void updateDetections(int channelId,
                           const std::vector<Pipeline::DetectionResult> &detections);

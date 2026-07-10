@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
 project(yolo-demo VERSION 1.0.0 LANGUAGES CXX)
+include(CTest)
+
+if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -55,10 +60,19 @@ set(APP_SOURCES
 
 set(CORE_SOURCES
     src/core/pipeline.cpp
+    src/core/display_frame_handoff.h
+    src/core/display_frame_handoff.cpp
+    src/core/inference_dispatcher.h
+    src/core/inference_dispatcher.cpp
     src/core/pipeline_manager.cpp
     src/core/inference_worker.cpp
     src/core/model_manager.cpp
     src/core/file_source.cpp
+    src/core/perf_stats.h
+    src/core/perf_stats.cpp
+    src/core/preprocess_stage.h
+    src/core/preprocess_stage.cpp
+    src/core/preprocess_scheduler.cpp
 )
 
 set(UI_SOURCES
@@ -109,9 +123,24 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     pthread
 )
 
+if(BUILD_TESTING)
+    add_executable(preprocess_scheduler_test
+        tests/preprocess_scheduler_test.cpp
+        src/core/preprocess_scheduler.cpp
+    )
+    target_include_directories(preprocess_scheduler_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    add_test(NAME preprocess_scheduler_test COMMAND preprocess_scheduler_test)
+endif()
+
 # ============================================================================
 # Install
 # ============================================================================
 
 install(TARGETS ${PROJECT_NAME} DESTINATION bin)
 install(DIRECTORY configs/ DESTINATION share/${PROJECT_NAME}/configs)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/yolo-demo.png")
+    install(FILES resources/icons/yolo-demo.png DESTINATION share/icons/hicolor/128x128/apps)
+endif()
+install(FILES debian/yolo-demo.desktop DESTINATION share/applications)

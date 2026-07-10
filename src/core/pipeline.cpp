@@ -31,6 +31,9 @@ bool Pipeline::start(const std::string &source)
     sourceUrl_ = source;
     running_ = true;
     frameCount_ = 0;
+    decodedStatCount_ = 0;
+    algorithmStatCount_ = 0;
+    lastPipelineStatTime_ = std::chrono::steady_clock::now();
 
     // 判断输入源类型：本地文件 or RTSP流
     if (StreamsConfig::isFileSource(source)) {
@@ -75,9 +78,13 @@ void Pipeline::stop()
 
 void Pipeline::onFrame(const DecodedFrame &frame, std::function<void()> release)
 {
-    if (!running_) return;
+    if (!running_) {
+        if (release) release();
+        return;
+    }
 
     const uint64_t frameId = frameCount_++;
+    decodedStatCount_++;
     const int width = static_cast<int>(frame.width);
     const int height = static_cast<int>(frame.height);
     const int stride = frame.stride > 0 ? static_cast<int>(frame.stride) : width;
@@ -87,7 +94,9 @@ void Pipeline::onFrame(const DecodedFrame &frame, std::function<void()> release)
             frame.virAddr,
             [rel = std::move(release)](void *) mutable { if (rel) rel(); });
     }
-    // ===== 显示通路：零拷贝包装 NV12，释放延迟到 YuvFrame 析构 =====
+    // Display path stays zero-copy when VDEC output is tightly packed. The
+    // shared nv12Guard is released only after both display and algorithm users
+    // are done with the decoded buffer.
     if (frame.virAddr != nullptr) {
         YuvFrame yuv;
         if (stride == width) {
@@ -118,6 +127,19 @@ void Pipeline::onFrame(const DecodedFrame &frame, std::function<void()> release)
         if (stride != width) nv12Guard.reset();
         return;
     }
+    algorithmStatCount_++;
+    const auto now = std::chrono::steady_clock::now();
+    const float statElapsed = std::chrono::duration<float>(now - lastPipelineStatTime_).count();
+    if (statElapsed >= config_.performance().statsIntervalMs / 1000.0f) {
+        LOG_INFO("PIPE ch=" + std::to_string(channelId_) +
+                 " decoded_fps=" + std::to_string(decodedStatCount_ / statElapsed) +
+                 " alg_in_fps=" + std::to_string(algorithmStatCount_ / statElapsed) +
+                 " infer_stride=" + std::to_string(inferStride_) +
+                 " frame_id=" + std::to_string(frameId));
+        decodedStatCount_ = 0;
+        algorithmStatCount_ = 0;
+        lastPipelineStatTime_ = now;
+    }
     FrameResult result;
     result.channelId = channelId_;
     result.nv12DmaFd = frame.dmaFd;
@@ -128,6 +150,7 @@ void Pipeline::onFrame(const DecodedFrame &frame, std::function<void()> release)
     result.origHeight = height;
     result.frameId = frameId;
     result.nv12Guard = nv12Guard;
+    result.algorithmQueuedAt = now;
 
     emit frameProcessed(result);
 }
