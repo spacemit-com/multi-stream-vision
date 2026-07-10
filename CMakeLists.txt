@@ -140,7 +140,5 @@ endif()
 
 install(TARGETS ${PROJECT_NAME} DESTINATION bin)
 install(DIRECTORY configs/ DESTINATION share/${PROJECT_NAME}/configs)
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/yolo-demo.png")
-    install(FILES resources/icons/yolo-demo.png DESTINATION share/icons/hicolor/128x128/apps)
-endif()
+install(FILES resources/icons/yolo-demo.svg DESTINATION share/icons/hicolor/scalable/apps)
 install(FILES debian/yolo-demo.desktop DESTINATION share/applications)
