@@ -140,5 +140,6 @@ endif()
 
 install(TARGETS ${PROJECT_NAME} DESTINATION bin)
 install(DIRECTORY configs/ DESTINATION share/${PROJECT_NAME}/configs)
+install(DIRECTORY assets/ DESTINATION share/${PROJECT_NAME})
 install(FILES resources/icons/yolo-demo.svg DESTINATION share/icons/hicolor/scalable/apps)
 install(FILES debian/yolo-demo.desktop DESTINATION share/applications)

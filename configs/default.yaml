@@ -8,24 +8,24 @@
 streams:
   layout: 4                        # 布局路数: 4, 9, 12
   sources:
-    - /root/1-1.mp4
-    - /root/1-1.mp4
-    - /root/1-1.mp4
-    - /root/1-1.mp4
-    - /root/1-1.mp4
-    - /root/1-1.mp4
-    - /root/1-1.mp4
-    - /root/1-1.mp4
-    - /root/1-1.mp4
-    - /root/1-1.mp4
-    - /root/1-1.mp4
-    - /root/1-1.mp4
+    - /usr/share/yolo-demo/1-1.mp4
+    - /usr/share/yolo-demo/1-1.mp4
+    - /usr/share/yolo-demo/1-1.mp4
+    - /usr/share/yolo-demo/1-1.mp4
+    - /usr/share/yolo-demo/1-1.mp4
+    - /usr/share/yolo-demo/1-1.mp4
+    - /usr/share/yolo-demo/1-1.mp4
+    - /usr/share/yolo-demo/1-1.mp4
+    - /usr/share/yolo-demo/1-1.mp4
+    - /usr/share/yolo-demo/1-1.mp4
+    - /usr/share/yolo-demo/1-1.mp4
+    - /usr/share/yolo-demo/1-1.mp4
 
 # 模型配置
 model:
   id: yolov8n                      # 默认模型ID
   config_dir: /usr/share/yolo-demo/configs/models
-  cache_dir: ~/.cache/models/vision
+  cache_dir: /usr/share/yolo-demo
   conf_threshold: 0.25
   iou_threshold: 0.45
 
