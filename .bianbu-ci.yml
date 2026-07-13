@@ -1,0 +1,4 @@
+include:
+  - project: 'bianbu/gitlab-ci-templates'
+    file: 'bianbu-pack-wannabuild.yml'
+

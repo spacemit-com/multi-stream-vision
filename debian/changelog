@@ -1,9 +1,9 @@
-yolo-demo (1.0.0-1) unstable; urgency=medium
+yolo-demo (0.0.1) unstable; urgency=medium
 
   * Initial release.
   * 9-channel YOLO inference with Qt UI.
-  * Configurable 4/9/16 channel layout.
+  * Configurable 4/9/12 channel layout.
   * Model hot-switching support.
   * Display toggle (video grid / stats-only mode).
 
- -- SpacemiT <dev@spacemit.com>  Wed, 04 Jun 2026 10:00:00 +0800
+ -- SpacemiT <binghan.meng@spacemit.com>  Wed, 04 Jun 2026 10:00:00 +0800

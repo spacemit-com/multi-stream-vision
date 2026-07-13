@@ -1,7 +1,7 @@
 Source: yolo-demo
 Section: video
 Priority: optional
-Maintainer: SpacemiT <dev@spacemit.com>
+Maintainer: SpacemiT <binghan.meng@spacemit.com>
 Build-Depends: cmake,
                debhelper (>=11~),
                qtbase5-dev,
