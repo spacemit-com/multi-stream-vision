@@ -73,10 +73,8 @@ int main(int argc, char *argv[])
 
     app.show();
 
-    // 无界面(SSH/纯统计)场景下可设 YOLO_AUTOSTART=1 启动后自动开跑，免去点击"开始"。
-    if (qEnvironmentVariableIsSet("YOLO_AUTOSTART")) {
-        app.onStart();
-    }
+    // 启动后默认自动开跑（12路由配置 layout 决定），无需手动点击。
+    app.onStart();
     bool autoSwitchMsOk = false;
     bool autoSwitchLayoutOk = false;
     const int autoSwitchMs = qEnvironmentVariableIntValue("YOLO_AUTOSWITCH_MS", &autoSwitchMsOk);

@@ -46,14 +46,9 @@ void ControlPanel::setupUi()
     auto *modelGroup = new QGroupBox("模型选择", this);
     auto *modelGroupLayout = new QVBoxLayout(modelGroup);
     modelCombo_ = new QComboBox(this);
-    modelCombo_->addItem("YOLOv8 Nano (快速)", "yolov8n");
+    modelCombo_->addItem("YOLOv8 Nano", "yolov8n");
     modelCombo_->addItem("YOLOv8 Small", "yolov8s");
-    modelCombo_->addItem("YOLOv8 Medium (精度高)", "yolov8m");
-    modelCombo_->addItem("YOLOv11 Nano", "yolov11n");
-    modelCombo_->addItem("YOLOv11 Small", "yolov11s");
-    modelCombo_->addItem("YOLOv8 Pose (姿态)", "yolov8-pose");
-    modelCombo_->addItem("YOLOv8 Seg (分割)", "yolov8-seg");
-    modelCombo_->addItem("YOLOv5 Face (人脸)", "yolov5-face");
+    modelCombo_->addItem("YOLOv8 Medium", "yolov8m");
     // Set current
     idx = modelCombo_->findData(QString::fromStdString(config_.model().id));
     if (idx >= 0) modelCombo_->setCurrentIndex(idx);
@@ -79,18 +74,6 @@ void ControlPanel::setupUi()
         emit displayModeChanged(checked ? "video" : "stats");
     });
 
-    // === Start/Stop Buttons ===
-    auto *btnLayout = new QHBoxLayout();
-    startBtn_ = new QPushButton("▶ 开始", this);
-    startBtn_->setObjectName("startBtn");
-    stopBtn_ = new QPushButton("⏹ 停止", this);
-    stopBtn_->setObjectName("stopBtn");
-    btnLayout->addWidget(startBtn_);
-    btnLayout->addWidget(stopBtn_);
-    layout->addLayout(btnLayout);
-
-    connect(startBtn_, &QPushButton::clicked, this, &ControlPanel::startClicked);
-    connect(stopBtn_, &QPushButton::clicked, this, &ControlPanel::stopClicked);
 
     layout->addStretch();
 }

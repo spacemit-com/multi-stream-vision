@@ -6,20 +6,20 @@
 # RTSP: rtsp://ip:port/path
 # 文件: /path/to/video.mp4 (支持 mp4/ts/flv)
 streams:
-  layout: 4                        # 布局路数: 4, 9, 12
+  layout: 12                       # 布局路数: 4, 9, 12
   sources:
-    - /usr/share/yolo-demo/1-1.mp4
-    - /usr/share/yolo-demo/1-1.mp4
-    - /usr/share/yolo-demo/1-1.mp4
-    - /usr/share/yolo-demo/1-1.mp4
-    - /usr/share/yolo-demo/1-1.mp4
-    - /usr/share/yolo-demo/1-1.mp4
-    - /usr/share/yolo-demo/1-1.mp4
-    - /usr/share/yolo-demo/1-1.mp4
-    - /usr/share/yolo-demo/1-1.mp4
-    - /usr/share/yolo-demo/1-1.mp4
-    - /usr/share/yolo-demo/1-1.mp4
-    - /usr/share/yolo-demo/1-1.mp4
+    - /usr/share/yolo-demo/1.mp4
+    - /usr/share/yolo-demo/2.mp4
+    - /usr/share/yolo-demo/3.mp4
+    - /usr/share/yolo-demo/4.mp4
+    - /usr/share/yolo-demo/5.mp4
+    - /usr/share/yolo-demo/6.mp4
+    - /usr/share/yolo-demo/7.mp4
+    - /usr/share/yolo-demo/2.mp4
+    - /usr/share/yolo-demo/4.mp4
+    - /usr/share/yolo-demo/6.mp4
+    - /usr/share/yolo-demo/3.mp4
+    - /usr/share/yolo-demo/7.mp4
 
 # 模型配置
 model:

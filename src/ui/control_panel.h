@@ -22,8 +22,6 @@ signals:
     void layoutChanged(int layout);
     void modelChanged(const QString &modelId);
     void displayModeChanged(const QString &mode);
-    void startClicked();
-    void stopClicked();
 
 private:
     void setupUi();
@@ -32,6 +30,4 @@ private:
     QComboBox *layoutCombo_ = nullptr;
     QComboBox *modelCombo_ = nullptr;
     QCheckBox *displayToggle_ = nullptr;
-    QPushButton *startBtn_ = nullptr;
-    QPushButton *stopBtn_ = nullptr;
 };

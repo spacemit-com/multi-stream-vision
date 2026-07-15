@@ -67,10 +67,6 @@ void MainWindow::setupUi()
             this, &MainWindow::modelChangeRequested);
     connect(controlPanel_, &ControlPanel::displayModeChanged,
             this, &MainWindow::displayModeChangeRequested);
-    connect(controlPanel_, &ControlPanel::startClicked,
-            this, &MainWindow::startRequested);
-    connect(controlPanel_, &ControlPanel::stopClicked,
-            this, &MainWindow::stopRequested);
 }
 
 void MainWindow::setLayout(int layout)
