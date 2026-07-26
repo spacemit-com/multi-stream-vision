@@ -28,16 +28,6 @@ public:
     void wakeReadyWaiters();
 
 private:
-    struct HeapTensorSlot {
-        cv::Mat tensor;
-        bool inUse = false;
-    };
-
-    struct HeapState {
-        std::vector<std::vector<HeapTensorSlot>> pools;
-        std::mutex mutex;
-    };
-
     void preprocessLoop(int preprocessorId);
     void clearInputQueuesLocked();
     void clearReadyQueuesLocked();
@@ -48,7 +38,6 @@ private:
     std::vector<std::unique_ptr<Nv12OpenClPreprocessor>> preprocessors_;
     std::vector<std::queue<Pipeline::FrameResult>> inputQueues_;
     std::vector<std::queue<Pipeline::FrameResult>> readyQueues_;
-    std::shared_ptr<HeapState> heapState_;
 
     std::mutex inputMutex_;
     std::mutex readyMutex_;

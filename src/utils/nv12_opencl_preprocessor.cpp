@@ -384,7 +384,7 @@ bool Nv12OpenClPreprocessor::init(const Config &config, int slotCount)
 Nv12OpenClPreprocessor::Result Nv12OpenClPreprocessor::preprocess(
     int dmaFd, int width, int height, int stride, const Config &config)
 {
-    std::lock_guard<std::mutex> lk(mutex_);
+    std::unique_lock<std::mutex> lk(mutex_);
     Result result;
 
     if (dmaFd < 0 || width <= 0 || height <= 0) {
@@ -405,10 +405,11 @@ Nv12OpenClPreprocessor::Result Nv12OpenClPreprocessor::preprocess(
         }
     }
 
-    const int slotIdx = impl_->acquireSlot();
-    if (slotIdx < 0) {
-        throw std::runtime_error("OpenCL tensor pool exhausted");
-    }
+    int slotIdx = -1;
+    slotCv_.wait(lk, [this, &slotIdx] {
+        slotIdx = impl_->acquireSlot();
+        return slotIdx >= 0;
+    });
     TensorSlot &slot = impl_->slots[slotIdx];
 
     cl_mem clIn = nullptr;
@@ -530,10 +531,14 @@ Nv12OpenClPreprocessor::Result Nv12OpenClPreprocessor::preprocess(
         clFinish(impl_->queue);                    // 单次同步：acquire→kernel→release 流水
 
         result.tensorGuard = std::shared_ptr<void>(slot.vir, [this, slotIdx](void *) {
-            std::lock_guard<std::mutex> lk(mutex_);
-            if (impl_ && slotIdx >= 0 && slotIdx < static_cast<int>(impl_->slots.size())) {
-                impl_->slots[slotIdx].inUse = false;
+            {
+                std::lock_guard<std::mutex> lk(mutex_);
+                if (impl_ && slotIdx >= 0 &&
+                    slotIdx < static_cast<int>(impl_->slots.size())) {
+                    impl_->slots[slotIdx].inUse = false;
+                }
             }
+            slotCv_.notify_one();
         });
         int sizes[] = {1, 3, outH, outW};
         result.tensor = cv::Mat(4, sizes, CV_32F, slot.vir);
@@ -549,6 +554,7 @@ Nv12OpenClPreprocessor::Result Nv12OpenClPreprocessor::preprocess(
             clFinish(impl_->queue);
         }
         impl_->slots[slotIdx].inUse = false;
+        slotCv_.notify_one();
         // clIn/yImg/uvImg 归 inputCache_ 所有、clOut 归 slot 所有，此处不释放
         throw;
     }

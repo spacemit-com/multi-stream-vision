@@ -8,6 +8,7 @@
 #include <functional>
 #include <opencv2/core.hpp>
 #include "app/config.h"
+#include "core/frame_rate_limiter.h"
 #include "core/yuv_frame.h"
 
 struct DecodedFrame;
@@ -72,9 +73,9 @@ public:
         float totalMs = 0;
         uint64_t frameId = 0;
         // Keeps the decoded NV12 buffer alive only until preprocessing finishes.
-        // Display frames use an independent copy so Qt queued UI events cannot
-        // hold VDEC buffers during stop/layout switch.
         std::shared_ptr<void> nv12Guard;
+        // Keeps the OpenCL output dma-buf slot alive until synchronous ORT
+        // inference has consumed the tensor.
         std::shared_ptr<void> tensorGuard;
         std::chrono::steady_clock::time_point algorithmQueuedAt;
         std::chrono::steady_clock::time_point readyQueuedAt;
@@ -87,6 +88,12 @@ public:
     void stop();
     bool isRunning() const { return running_.load(); }
     int channelId() const { return channelId_; }
+    void setDisplayEnabled(bool enabled) {
+        if (enabled) {
+            displayRateResetRequested_.store(true, std::memory_order_release);
+        }
+        displayEnabled_.store(enabled, std::memory_order_release);
+    }
 
 signals:
     /// 显示通路：每帧都发射，携带解码出的 NV12 原始帧（用于直接显示）
@@ -101,8 +108,11 @@ private:
     int channelId_;
     const Config &config_;
     std::atomic<bool> running_{false};
+    std::atomic<bool> displayEnabled_{true};
+    std::atomic<bool> displayRateResetRequested_{false};
     std::string sourceUrl_;   // RTSP URL or file path
     uint64_t frameCount_ = 0;
+    FrameRateLimiter displayRateLimiter_;
 
     // File source (for local video file decoding + loop)
     std::unique_ptr<FileSource> fileSource_;

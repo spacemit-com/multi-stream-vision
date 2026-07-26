@@ -31,6 +31,7 @@ PipelineManager::PipelineManager(const Config &config, ModelManager &modelManage
     : QObject(parent)
     , config_(config)
     , modelManager_(modelManager)
+    , displayEnabled_(config.display().mode == "video")
 {
     displayHandoff_ = std::make_unique<DisplayFrameHandoff>();
     connect(displayHandoff_.get(), &DisplayFrameHandoff::frameReady,
@@ -104,7 +105,10 @@ bool PipelineManager::start(int numChannels)
     }
 
     const int preprocessorCount = std::min(2, std::max(1, count));
-    const int tensorSlotCount = 8;
+    // Slots are handed directly from OpenCL to ORT. When all slots are in use,
+    // preprocessing applies backpressure instead of allocating a second tensor
+    // pool or dropping into a full-frame memcpy.
+    const int tensorSlotCount = std::max(8, numSessions);
 
     // Stats must be ready before pipelines can emit frameProcessed.
     stats_.resize(count);
@@ -113,7 +117,11 @@ bool PipelineManager::start(int numChannels)
         resetChannelStats(s, statsStart);
     }
 
-    displayHandoff_->reset(count);
+    if (displayEnabled_) {
+        displayHandoff_->reset(count);
+    } else {
+        displayHandoff_->stopAndClear();
+    }
     preprocessStage_ = std::make_unique<PreprocessStage>();
     if (!preprocessStage_->start(config_, count, preprocessorCount, tensorSlotCount)) {
         LOG_ERROR("Failed to start preprocess stage");
@@ -123,6 +131,7 @@ bool PipelineManager::start(int numChannels)
 
     for (int i = 0; i < count; i++) {
         auto pipeline = std::make_unique<Pipeline>(i, config_);
+        pipeline->setDisplayEnabled(displayEnabled_);
 
         connect(pipeline.get(), &Pipeline::displayFrameReady,
                 displayHandoff_.get(), &DisplayFrameHandoff::onDecodedFrame,
@@ -157,6 +166,26 @@ bool PipelineManager::start(int numChannels)
     return true;
 }
 
+void PipelineManager::setDisplayEnabled(bool enabled)
+{
+    if (displayEnabled_ == enabled) return;
+
+    displayEnabled_ = enabled;
+    if (enabled) {
+        displayHandoff_->reset(static_cast<int>(pipelines_.size()));
+        for (auto &pipeline : pipelines_) {
+            pipeline->setDisplayEnabled(true);
+        }
+    } else {
+        for (auto &pipeline : pipelines_) {
+            pipeline->setDisplayEnabled(false);
+        }
+        // Release the latest frame held by the handoff immediately. This also
+        // invalidates already queued UI deliveries through its generation id.
+        displayHandoff_->stopAndClear();
+    }
+}
+
 void PipelineManager::stop()
 {
     const bool hasResources = running_ || !pipelines_.empty() ||
@@ -170,13 +199,14 @@ void PipelineManager::stop()
     if (inferenceDispatcher_) {
         inferenceDispatcher_->requestStop();
     }
-    if (preprocessStage_) {
-        preprocessStage_->stop();
-    }
-
     if (inferenceDispatcher_) {
         inferenceDispatcher_->stop();
         inferenceDispatcher_.reset();
+    }
+
+    // No inference thread may retain an OpenCL tensor slot after this point.
+    if (preprocessStage_) {
+        preprocessStage_->stop();
     }
 
     // VDEC streamoff happens after queued/in-flight NV12 users are gone.

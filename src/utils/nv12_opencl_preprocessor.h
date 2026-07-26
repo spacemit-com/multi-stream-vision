@@ -1,5 +1,6 @@
 #pragma once
 
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <opencv2/core.hpp>
@@ -32,4 +33,5 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
     std::mutex mutex_;
+    std::condition_variable slotCv_;
 };

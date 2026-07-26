@@ -3,8 +3,6 @@
 #include "preprocess_scheduler.h"
 #include "utils/logger.h"
 #include <chrono>
-#include <cstring>
-#include <stdexcept>
 #include <string>
 
 bool PreprocessStage::start(const Config &config, int channelCount,
@@ -21,12 +19,6 @@ bool PreprocessStage::start(const Config &config, int channelCount,
     inputQueues_.resize(static_cast<size_t>(channelCount));
     readyQueues_.clear();
     readyQueues_.resize(static_cast<size_t>(channelCount));
-
-    heapState_ = std::make_shared<HeapState>();
-    heapState_->pools.resize(static_cast<size_t>(channelCount));
-    for (auto &pool : heapState_->pools) {
-        pool.resize(4);
-    }
 
     preprocessors_.clear();
     preprocessors_.reserve(static_cast<size_t>(preprocessorCount));
@@ -208,54 +200,11 @@ void PreprocessStage::preprocessLoop(int preprocessorId)
                 continue;
             }
 
-            int heapSlotIdx = -1;
-            HeapTensorSlot *heapSlot = nullptr;
-            auto heapState = heapState_;
-            {
-                std::lock_guard<std::mutex> lk(heapState->mutex);
-                auto &pool = heapState->pools[static_cast<size_t>(ch)];
-                for (int i = 0; i < static_cast<int>(pool.size()); ++i) {
-                    if (!pool[static_cast<size_t>(i)].inUse) {
-                        heapSlotIdx = i;
-                        heapSlot = &pool[static_cast<size_t>(i)];
-                        heapSlot->inUse = true;
-                        break;
-                    }
-                }
-                if (heapSlot) {
-                    bool sameShape = heapSlot->tensor.dims == pp.tensor.dims &&
-                                     heapSlot->tensor.type() == pp.tensor.type();
-                    for (int d = 0; sameShape && d < pp.tensor.dims; ++d) {
-                        sameShape = heapSlot->tensor.size[d] == pp.tensor.size[d];
-                    }
-                    if (!sameShape) {
-                        std::vector<int> sizes(static_cast<size_t>(pp.tensor.dims));
-                        for (int d = 0; d < pp.tensor.dims; ++d) {
-                            sizes[static_cast<size_t>(d)] = pp.tensor.size[d];
-                        }
-                        heapSlot->tensor.create(pp.tensor.dims, sizes.data(), pp.tensor.type());
-                    }
-                }
-            }
-            if (!heapSlot) {
-                pp.tensorGuard.reset();
-                throw std::runtime_error("heap tensor pool exhausted");
-            }
-
-            std::memcpy(heapSlot->tensor.data, pp.tensor.data,
-                        pp.tensor.total() * pp.tensor.elemSize());
-            frame.preprocessed = heapSlot->tensor;
-            frame.tensorGuard = std::shared_ptr<void>(
-                heapSlot->tensor.data,
-                [heapState, ch, heapSlotIdx](void *) {
-                    std::lock_guard<std::mutex> lk(heapState->mutex);
-                    if (ch >= 0 && ch < static_cast<int>(heapState->pools.size()) &&
-                        heapSlotIdx >= 0 &&
-                        heapSlotIdx < static_cast<int>(heapState->pools[static_cast<size_t>(ch)].size())) {
-                        heapState->pools[static_cast<size_t>(ch)][static_cast<size_t>(heapSlotIdx)].inUse = false;
-                    }
-                });
-            pp.tensorGuard.reset();
+            // The OpenCL output is already CPU-addressable dma-buf memory.
+            // Hand its slot directly to ORT instead of copying a 4.7 MiB
+            // 1x3x640x640 float tensor into a second heap pool every frame.
+            frame.preprocessed = pp.tensor;
+            frame.tensorGuard = std::move(pp.tensorGuard);
             const auto preprocessCallEnd = std::chrono::steady_clock::now();
             frame.letterboxScale = pp.scale;
             frame.letterboxPadX = pp.padX;

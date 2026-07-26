@@ -26,6 +26,7 @@ public:
     bool start(int numChannels);
     void stop();
     bool isRunning() const { return running_; }
+    void setDisplayEnabled(bool enabled);
 
 signals:
     void displayFrameReady(int channelId, const YuvFrame &frame);
@@ -42,6 +43,7 @@ private:
     const Config &config_;
     ModelManager &modelManager_;
     bool running_ = false;
+    bool displayEnabled_ = true;
 
     std::vector<std::unique_ptr<Pipeline>> pipelines_;
     std::vector<std::unique_ptr<InferenceWorker>> workers_;

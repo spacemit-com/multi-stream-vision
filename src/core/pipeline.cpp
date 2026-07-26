@@ -8,6 +8,8 @@ Pipeline::Pipeline(int channelId, const Config &config, QObject *parent)
     : QObject(parent)
     , channelId_(channelId)
     , config_(config)
+    , displayEnabled_(config.display().mode == "video")
+    , displayRateLimiter_(config.performance().displayFps)
 {
     // 算法通路降频：根据解码帧率 / 推理目标帧率计算跳帧步长
     // inferFps <= 0 表示每帧都推理 (inferStride_ = 1)
@@ -33,6 +35,7 @@ bool Pipeline::start(const std::string &source)
     frameCount_ = 0;
     decodedStatCount_ = 0;
     algorithmStatCount_ = 0;
+    displayRateLimiter_.reset();
     lastPipelineStatTime_ = std::chrono::steady_clock::now();
 
     // 判断输入源类型：本地文件 or RTSP流
@@ -94,10 +97,18 @@ void Pipeline::onFrame(const DecodedFrame &frame, std::function<void()> release)
             frame.virAddr,
             [rel = std::move(release)](void *) mutable { if (rel) rel(); });
     }
-    // Display path stays zero-copy when VDEC output is tightly packed. The
-    // shared nv12Guard is released only after both display and algorithm users
-    // are done with the decoded buffer.
-    if (frame.virAddr != nullptr) {
+    bool displayFrame = false;
+    if (displayEnabled_.load(std::memory_order_acquire)) {
+        if (displayRateResetRequested_.exchange(false, std::memory_order_acq_rel)) {
+            displayRateLimiter_.reset();
+        }
+        displayFrame = displayRateLimiter_.shouldRun(std::chrono::steady_clock::now());
+    }
+
+    // Do not construct or retain a YuvFrame when display is disabled/throttled.
+    // This removes the stride-fix copy and the CPU-to-GL texture upload for
+    // frames that cannot be presented.
+    if (displayFrame && frame.virAddr != nullptr) {
         YuvFrame yuv;
         if (stride == width) {
             yuv.width = width;
@@ -115,7 +126,7 @@ void Pipeline::onFrame(const DecodedFrame &frame, std::function<void()> release)
         if (yuv.isValid()) {
             emit displayFrameReady(channelId_, yuv);
         }
-    } else {
+    } else if (displayFrame) {
         nv12Guard.reset();
         LOG_ERROR("Pipeline[" + std::to_string(channelId_) +
                   "] frame virAddr is null, cannot display");

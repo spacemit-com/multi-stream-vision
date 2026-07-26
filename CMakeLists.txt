@@ -132,6 +132,14 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
     add_test(NAME preprocess_scheduler_test COMMAND preprocess_scheduler_test)
+
+    add_executable(frame_rate_limiter_test
+        tests/frame_rate_limiter_test.cpp
+    )
+    target_include_directories(frame_rate_limiter_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    add_test(NAME frame_rate_limiter_test COMMAND frame_rate_limiter_test)
 endif()
 
 # ============================================================================

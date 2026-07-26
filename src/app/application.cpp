@@ -39,6 +39,7 @@ bool Application::init(const QString &configPath)
 
     // Create main window
     mainWindow_ = std::make_unique<MainWindow>(config_);
+    mainWindow_->setDisplayMode(QString::fromStdString(config_.display().mode));
 
     // Connect signals
     connectSignals();
@@ -113,6 +114,7 @@ void Application::onDisplayModeChanged(const QString &mode)
 {
     LOG_INFO("Display mode changed to: " + mode.toStdString());
     config_.setDisplayMode(mode.toStdString());
+    pipelineManager_->setDisplayEnabled(mode == "video");
     mainWindow_->setDisplayMode(mode);
 }
 
