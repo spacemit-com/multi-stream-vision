@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=YOLO Demo
+Comment=Multi-channel YOLO inference demo
+Exec=yolo-demo
+Icon=yolo-demo
+Terminal=false
+Categories=AudioVideo;Video;
+Keywords=yolo;ai;detection;video;
+StartupNotify=true

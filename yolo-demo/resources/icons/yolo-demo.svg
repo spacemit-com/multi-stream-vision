@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <title>YOLO Demo</title>
+  <rect x="4" y="4" width="120" height="120" rx="24" fill="#17212b"/>
+  <rect x="31" y="31" width="66" height="66" rx="10" fill="#f4f7f8"/>
+  <path d="M40 46h18v8H48v10h-8z" fill="#18a999"/>
+  <path d="M88 82H70v-8h10V64h8z" fill="#18a999"/>
+  <circle cx="64" cy="64" r="13" fill="#17212b"/>
+  <circle cx="64" cy="64" r="5" fill="#f15b4a"/>
+  <path d="M22 44V22h22M84 22h22v22M106 84v22H84M44 106H22V84"
+        fill="none" stroke="#7de2d1" stroke-width="7" stroke-linecap="round"
+        stroke-linejoin="round"/>
+</svg>
