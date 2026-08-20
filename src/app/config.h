@@ -22,6 +22,7 @@ struct PostprocessConfig {
     std::string nmsType = "standard";   // standard, soft, diou
     int maxDetections = 100;
     int minBoxSize = 10;
+    float keypointThreshold = 0.2f;
     std::vector<int> classFilter;       // empty = all classes
     // Tracker
     bool trackerEnabled = false;

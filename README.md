@@ -14,12 +14,12 @@
 - 多个 ORT Session 并行运行 SpaceMIT EP；默认 8 Session、每 Session 1 个 EP 线程。
 - 每通道 latest-only 队列、跨通道轮询和异步后处理，过载时优先处理新帧。
 - 视频显示和算法通路分别限帧；关闭视频显示后不再构造显示帧或上传纹理。
-- UI 可切换布局、显示模式以及 YOLOv5、YOLOv8、YOLOv11、YOLOv12、YOLO26 检测模型；切换时会停止并重新启动流水线。
+- UI 可切换布局、显示模式、YOLO 检测模型以及 YOLOv8 Pose/Seg 模型；切换时会停止并重新启动流水线。
 
 ## 当前限制
 
 - 当前仓库只完整实现了本地文件输入。RTSP/RTMP/HTTP URL 会被识别为网络源，但实际帧需要外部 StreamManager 注入，本仓库没有包含该接入实现。
-- 检测后处理支持 `[1, 4 + classes, anchors]` / `[1, anchors, 4 + classes]` 单输出、YOLOv11 多分支 DFL 输出以及 YOLO26 `[1, anchors, 6]` 端到端输出。姿态和分割输出仍未接入。
+- 后处理支持通用单输出检测、YOLOv11 多分支 DFL、YOLO26 端到端输出、YOLOv8 Pose `[1,56,8400]` 以及 YOLOv8 Seg 13 输出 DFL 格式。
 - `nms_type`、tracker、`num_threads`、`providers`、`queue_size` 等字段目前只被解析或保留，尚未参与实际执行，详见“配置说明”。
 
 ## 运行架构
@@ -87,6 +87,8 @@ yolo-demo/
 │   ├── 1.mp4 ... 7.mp4
 │   ├── yolov5/       # yolov5n/s
 │   ├── yolov8/       # yolov8n/s/m
+│   ├── yolov8_pose/  # yolov8n/s-pose
+│   ├── yolov8_seg/   # yolov8n/s-seg
 │   ├── yolov11/      # yolo11n/s，9 个 DFL 输出
 │   ├── yolo12/       # yolo12n
 │   └── yolo26/       # yolo26n，端到端 NMS 输出
@@ -209,6 +211,10 @@ sudo dpkg -i ../yolo-demo_*.deb
 /usr/share/yolo-demo/yolo26/yolo26n.q.onnx
 /usr/share/yolo-demo/yolov5/yolov5n.q.onnx
 /usr/share/yolo-demo/yolov5/yolov5s.q.onnx
+/usr/share/yolo-demo/yolov8_pose/yolov8n-pose.q.onnx
+/usr/share/yolo-demo/yolov8_pose/yolov8s-pose.q.onnx
+/usr/share/yolo-demo/yolov8_seg/yolov8n-seg.q.onnx
+/usr/share/yolo-demo/yolov8_seg/yolov8s-seg.q.onnx
 /usr/share/yolo-demo/1.mp4
 ...
 /usr/share/yolo-demo/7.mp4
@@ -230,6 +236,13 @@ streams:
 新增模型来自 `https://archive.spacemit.com/spacemit-ai/model_zoo/vision/`，
 文件校验值记录在 `assets/MODELS.sha256`。
 
+模型二进制不纳入 Git。源码目录下载和系统目录部署分别使用：
+
+```bash
+./scripts/download_models.sh
+sudo ./scripts/download_models.sh /usr/share/yolo-demo
+```
+
 | 模型 ID | 模型文件 | 输出布局 |
 | --- | --- | --- |
 | `yolov11n` | `yolov11/yolo11n.q.onnx` | 3 组 box / class / score-sum DFL 分支，共 9 个输出 |
@@ -238,6 +251,10 @@ streams:
 | `yolo26n` | `yolo26/yolo26n.q.onnx` | `[1, 300, 6]`，模型内已执行 NMS |
 | `yolov5n` | `yolov5/yolov5n.q.onnx` | `[1, 84, 8400]` |
 | `yolov5s` | `yolov5/yolov5s.q.onnx` | `[1, 84, 8400]` |
+| `yolov8n-pose` | `yolov8_pose/yolov8n-pose.q.onnx` | `[1, 56, 8400]`，17×3关键点 |
+| `yolov8s-pose` | `yolov8_pose/yolov8s-pose.q.onnx` | `[1, 56, 8400]`，17×3关键点 |
+| `yolov8n-seg` | `yolov8_seg/yolov8n-seg.q.onnx` | 13输出：DFL检测头、mask coefficient、prototype |
+| `yolov8s-seg` | `yolov8_seg/yolov8s-seg.q.onnx` | 13输出：DFL检测头、mask coefficient、prototype |
 
 ## 运行
 
@@ -283,8 +300,9 @@ DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
 ./build/yolo-demo -c configs/default.yaml -l 12 -m yolov11n
 ```
 
-可用的检测模型 ID：`yolov5n`、`yolov5s`、`yolov8n`、`yolov8s`、
-`yolov8m`、`yolov11n`、`yolov11s`、`yolov12n`、`yolo26n`。
+可用模型 ID：`yolov5n`、`yolov5s`、`yolov8n`、`yolov8s`、
+`yolov8m`、`yolov11n`、`yolov11s`、`yolov12n`、`yolo26n`、
+`yolov8n-pose`、`yolov8s-pose`、`yolov8n-seg`、`yolov8s-seg`。
 
 ### 自动化环境变量
 
@@ -295,6 +313,7 @@ DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
 | `YOLO_AUTOSWITCH_MS` | 启动多少毫秒后切换布局 |
 | `YOLO_AUTOSWITCH_LAYOUT` | 与上项配套，目标布局 |
 | `YOLO_AUTOQUIT_MS` | 启动多少毫秒后停止流水线并退出 |
+| `YOLO_LOG_RESULT_DETAILS` | 输出检测数、关键点数和实例轮廓数，用于功能验证 |
 
 示例：
 
@@ -328,6 +347,7 @@ YOLO_AUTOQUIT_MS=30000 \
 | `preprocess.letterbox_color` | padding 颜色 |
 | `postprocess.max_detections` | 单帧最多保留框数 |
 | `postprocess.min_box_size` | 最小检测框尺寸 |
+| `postprocess.keypoint_threshold` | Pose关键点可见度阈值 |
 | `postprocess.class_filter` | 只计算指定类别；空数组表示全部类别 |
 | `display.mode` | `video` 或 `stats` |
 | `display.draw_detections` | 是否绘制检测框 |

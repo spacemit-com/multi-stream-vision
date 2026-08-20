@@ -55,6 +55,10 @@ void ControlPanel::setupUi()
     modelCombo_->addItem("YOLO26 Nano", "yolo26n");
     modelCombo_->addItem("YOLOv5 Nano", "yolov5n");
     modelCombo_->addItem("YOLOv5 Small", "yolov5s");
+    modelCombo_->addItem("YOLOv8 Nano Seg", "yolov8n-seg");
+    modelCombo_->addItem("YOLOv8 Small Seg", "yolov8s-seg");
+    modelCombo_->addItem("YOLOv8 Nano Pose", "yolov8n-pose");
+    modelCombo_->addItem("YOLOv8 Small Pose", "yolov8s-pose");
     // Set current
     idx = modelCombo_->findData(QString::fromStdString(config_.model().id));
     if (idx >= 0) modelCombo_->setCurrentIndex(idx);

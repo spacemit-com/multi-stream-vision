@@ -6,6 +6,7 @@
 #include "spacemit_ort_env.h"
 #include <QMetaObject>
 #include <algorithm>
+#include <cstdlib>
 #include <unordered_map>
 
 namespace {
@@ -249,6 +250,20 @@ void PipelineManager::onFrameProcessed(const Pipeline::FrameResult &result)
 }
 void PipelineManager::handleInferResult(int ch, InferenceWorker::InferResult inferResult)
 {
+    static const bool logResultDetails =
+        std::getenv("YOLO_LOG_RESULT_DETAILS") != nullptr;
+    if (logResultDetails) {
+        size_t keypointCount = 0;
+        size_t contourCount = 0;
+        for (const auto &detection : inferResult.detections) {
+            keypointCount += detection.keypoints.size();
+            contourCount += detection.maskContours.size();
+        }
+        LOG_INFO("RESULT ch=" + std::to_string(ch) +
+                 " det=" + std::to_string(inferResult.detections.size()) +
+                 " keypoints=" + std::to_string(keypointCount) +
+                 " contours=" + std::to_string(contourCount));
+    }
     if (ch >= 0 && ch < static_cast<int>(stats_.size())) {
         auto &s = stats_[ch];
         addInferResult(s, inferResult);

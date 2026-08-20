@@ -40,12 +40,22 @@ class Pipeline : public QObject {
     Q_OBJECT
 
 public:
+    struct Keypoint {
+        float x = 0.0f;
+        float y = 0.0f;
+        float score = 0.0f;
+    };
+
     struct DetectionResult {
         float x1, y1, x2, y2;  // 原始图像坐标
         float score;
         int classId;
         int trackId = -1;      // 跟踪ID (-1=无跟踪)
         std::string label;
+        std::vector<Keypoint> keypoints;
+        // Keep compact polygons instead of copying full-resolution masks
+        // through the queued Qt signal path.
+        std::vector<std::vector<cv::Point2f>> maskContours;
     };
 
     struct FrameResult {

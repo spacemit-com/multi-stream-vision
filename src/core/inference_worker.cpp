@@ -9,6 +9,7 @@
 #include <stdexcept>
 
 #include <opencv2/dnn.hpp>
+#include <opencv2/imgproc.hpp>
 
 namespace {
 
@@ -216,9 +217,21 @@ void InferenceWorker::submitInfer(const std::shared_ptr<Ort::Session> &session,
     }
     task.callback = std::move(callback);
 
+    PostTask droppedTask;
+    bool dropped = false;
     {
         std::lock_guard<std::mutex> lk(postMutex_);
+        // Keep only the newest waiting frame. This bounds retained ORT outputs;
+        // a 13-output segmentation frame is roughly 9 MiB before postprocess.
+        if (!postQueue_.empty()) {
+            droppedTask = std::move(postQueue_.front());
+            postQueue_.pop();
+            dropped = true;
+        }
         postQueue_.push(std::move(task));
+    }
+    if (dropped && droppedTask.callback) {
+        droppedTask.callback(InferResult{});
     }
     postCv_.notify_one();
 }
@@ -263,48 +276,64 @@ void InferenceWorker::postLoop()
             std::vector<cv::Rect2d> boxes;
             std::vector<float> scores;
             std::vector<int> classIds;
+            std::vector<std::vector<Pipeline::Keypoint>> candidateKeypoints;
+            std::vector<std::vector<float>> candidateMaskCoefficients;
             boxes.reserve(512);
             scores.reserve(512);
             classIds.reserve(512);
 
-            auto mapBoxToOriginal = [&](float x1, float y1, float x2, float y2,
-                                        float score, int classId) {
-                if (!classAllowed(classId, postCfg.classFilter)) return;
+            auto mapPointToOriginal = [&](float x, float y) {
                 if (config_.preprocess().letterbox && task.letterboxScale > 0.0f) {
-                    x1 = (x1 - task.letterboxPadX) * task.letterboxScale;
-                    x2 = (x2 - task.letterboxPadX) * task.letterboxScale;
-                    y1 = (y1 - task.letterboxPadY) * task.letterboxScale;
-                    y2 = (y2 - task.letterboxPadY) * task.letterboxScale;
+                    x = (x - task.letterboxPadX) * task.letterboxScale;
+                    y = (y - task.letterboxPadY) * task.letterboxScale;
                 } else {
-                    x1 *= static_cast<float>(task.imgCols) / inputW;
-                    x2 *= static_cast<float>(task.imgCols) / inputW;
-                    y1 *= static_cast<float>(task.imgRows) / inputH;
-                    y2 *= static_cast<float>(task.imgRows) / inputH;
+                    x *= static_cast<float>(task.imgCols) / inputW;
+                    y *= static_cast<float>(task.imgRows) / inputH;
                 }
+                return cv::Point2f(
+                    std::clamp(x, 0.0f, static_cast<float>(task.imgCols)),
+                    std::clamp(y, 0.0f, static_cast<float>(task.imgRows)));
+            };
+
+            auto mapBoxToOriginal = [&](float x1, float y1, float x2, float y2,
+                                        float score, int classId) -> bool {
+                if (!classAllowed(classId, postCfg.classFilter)) return false;
+                const cv::Point2f topLeft = mapPointToOriginal(x1, y1);
+                const cv::Point2f bottomRight = mapPointToOriginal(x2, y2);
+                x1 = topLeft.x;
+                y1 = topLeft.y;
+                x2 = bottomRight.x;
+                y2 = bottomRight.y;
                 x1 = std::clamp(x1, 0.0f, static_cast<float>(task.imgCols));
                 y1 = std::clamp(y1, 0.0f, static_cast<float>(task.imgRows));
                 x2 = std::clamp(x2, 0.0f, static_cast<float>(task.imgCols));
                 y2 = std::clamp(y2, 0.0f, static_cast<float>(task.imgRows));
                 const float width = x2 - x1;
                 const float height = y2 - y1;
-                if (width < postCfg.minBoxSize || height < postCfg.minBoxSize) return;
+                if (width < postCfg.minBoxSize || height < postCfg.minBoxSize) return false;
                 boxes.emplace_back(x1, y1, width, height);
                 scores.push_back(score);
                 classIds.push_back(classId);
+                return true;
             };
 
-            const bool isDfl = outputData.size() >= 3 &&
+            const std::string &modelId = modelCfg.id;
+            const bool isPose = modelId.find("-pose") != std::string::npos;
+            const bool isSeg = modelId.find("-seg") != std::string::npos;
+            const bool isSegDfl = isSeg && outputData.size() == 13;
+            const bool isDfl = !isSeg && outputData.size() >= 3 &&
                                outputData.size() % 3 == 0;
             const auto &firstShape = outputShapes[0];
             const bool isEndToEnd = outputData.size() == 1 &&
                                     firstShape.size() >= 2 &&
                                     firstShape.back() == 6;
 
-            if (isDfl) {
+            if (isDfl || isSegDfl) {
                 constexpr int kTensorsPerBranch = 3;
                 constexpr int kDflBins = 16;
-                for (size_t branch = 0;
-                     branch < outputData.size() / kTensorsPerBranch; ++branch) {
+                const size_t branchCount = isSegDfl ? 3 :
+                    outputData.size() / kTensorsPerBranch;
+                for (size_t branch = 0; branch < branchCount; ++branch) {
                     const size_t base = branch * kTensorsPerBranch;
                     const auto &boxShape = outputShapes[base];
                     const auto &scoreShape = outputShapes[base + 1];
@@ -364,11 +393,78 @@ void InferenceWorker::postLoop()
                         const int gridX = anchor % gridW;
                         const float centerX = (gridX + 0.5f) * strideX;
                         const float centerY = (gridY + 0.5f) * strideY;
-                        mapBoxToOriginal(centerX - distance[0] * strideX,
-                                         centerY - distance[1] * strideY,
-                                         centerX + distance[2] * strideX,
-                                         centerY + distance[3] * strideY,
-                                         bestScore, bestClass);
+                        const bool added = mapBoxToOriginal(
+                            centerX - distance[0] * strideX,
+                            centerY - distance[1] * strideY,
+                            centerX + distance[2] * strideX,
+                            centerY + distance[3] * strideY,
+                            bestScore, bestClass);
+                        if (added && isSegDfl) {
+                            const float *coeffData = outputData[9 + branch];
+                            constexpr int kMaskChannels = 32;
+                            std::vector<float> coefficients(kMaskChannels);
+                            for (int channel = 0; channel < kMaskChannels; ++channel) {
+                                coefficients[static_cast<size_t>(channel)] =
+                                    coeffData[channel * anchors + anchor];
+                            }
+                            candidateMaskCoefficients.push_back(
+                                std::move(coefficients));
+                        }
+                    }
+                }
+            } else if (isPose) {
+                if (outputData.size() != 1 || firstShape.size() != 3) {
+                    throw std::runtime_error("unexpected YOLOv8-Pose output layout");
+                }
+                const int64_t dimA = firstShape[1];
+                const int64_t dimB = firstShape[2];
+                const bool channelsFirst = dimA < dimB;
+                const int64_t features = channelsFirst ? dimA : dimB;
+                const int64_t anchors = channelsFirst ? dimB : dimA;
+                constexpr int kPoseFeatures = 56;
+                constexpr int kKeypointCount = 17;
+                if (features != kPoseFeatures) {
+                    throw std::runtime_error("YOLOv8-Pose expected 56 features");
+                }
+                const float *data = outputData[0];
+                auto valueAt = [&](int64_t anchor, int64_t feature) {
+                    return channelsFirst
+                               ? data[feature * anchors + anchor]
+                               : data[anchor * features + feature];
+                };
+
+                for (int64_t anchor = 0; anchor < anchors; ++anchor) {
+                    const float score = valueAt(anchor, 4);
+                    if (score < modelCfg.confThreshold) continue;
+
+                    std::vector<Pipeline::Keypoint> keypoints;
+                    keypoints.reserve(kKeypointCount);
+                    int visibleCount = 0;
+                    for (int keypointIndex = 0;
+                         keypointIndex < kKeypointCount; ++keypointIndex) {
+                        const int feature = 5 + keypointIndex * 3;
+                        const cv::Point2f point = mapPointToOriginal(
+                            valueAt(anchor, feature),
+                            valueAt(anchor, feature + 1));
+                        const float keypointScore = valueAt(anchor, feature + 2);
+                        keypoints.push_back(
+                            Pipeline::Keypoint{point.x, point.y, keypointScore});
+                        if (keypointScore >= postCfg.keypointThreshold) {
+                            ++visibleCount;
+                        }
+                    }
+                    if (visibleCount < 3) continue;
+
+                    const float cx = valueAt(anchor, 0);
+                    const float cy = valueAt(anchor, 1);
+                    const float width = valueAt(anchor, 2);
+                    const float height = valueAt(anchor, 3);
+                    if (mapBoxToOriginal(cx - width * 0.5f,
+                                         cy - height * 0.5f,
+                                         cx + width * 0.5f,
+                                         cy + height * 0.5f,
+                                         score, 0)) {
+                        candidateKeypoints.push_back(std::move(keypoints));
                     }
                 }
             } else if (isEndToEnd) {
@@ -450,6 +546,99 @@ void InferenceWorker::postLoop()
                                      modelCfg.confThreshold,
                                      modelCfg.iouThreshold);
             }
+
+            auto buildMaskContours = [&](int candidateIndex) {
+                std::vector<std::vector<cv::Point2f>> resultContours;
+                if (!isSegDfl || outputShapes.size() < 13 ||
+                    candidateIndex < 0 ||
+                    candidateIndex >= static_cast<int>(candidateMaskCoefficients.size())) {
+                    return resultContours;
+                }
+                const auto &protoShape = outputShapes[12];
+                if (protoShape.size() != 4 || protoShape[1] != 32 ||
+                    protoShape[2] <= 0 || protoShape[3] <= 0) {
+                    throw std::runtime_error("unexpected YOLOv8-Seg prototype shape");
+                }
+
+                const int protoChannels = static_cast<int>(protoShape[1]);
+                const int protoH = static_cast<int>(protoShape[2]);
+                const int protoW = static_cast<int>(protoShape[3]);
+                const int protoPlane = protoH * protoW;
+                const float *proto = outputData[12];
+                const auto &coefficients =
+                    candidateMaskCoefficients[static_cast<size_t>(candidateIndex)];
+                const auto &box = boxes[static_cast<size_t>(candidateIndex)];
+
+                auto originalToModel = [&](float x, float y) {
+                    if (config_.preprocess().letterbox &&
+                        task.letterboxScale > 0.0f) {
+                        return cv::Point2f(
+                            x / task.letterboxScale + task.letterboxPadX,
+                            y / task.letterboxScale + task.letterboxPadY);
+                    }
+                    return cv::Point2f(
+                        x * inputW / static_cast<float>(task.imgCols),
+                        y * inputH / static_cast<float>(task.imgRows));
+                };
+
+                const cv::Point2f modelTopLeft =
+                    originalToModel(static_cast<float>(box.x),
+                                    static_cast<float>(box.y));
+                const cv::Point2f modelBottomRight =
+                    originalToModel(static_cast<float>(box.x + box.width),
+                                    static_cast<float>(box.y + box.height));
+                int protoX1 = static_cast<int>(std::floor(
+                    modelTopLeft.x * protoW / inputW));
+                int protoY1 = static_cast<int>(std::floor(
+                    modelTopLeft.y * protoH / inputH));
+                int protoX2 = static_cast<int>(std::ceil(
+                    modelBottomRight.x * protoW / inputW));
+                int protoY2 = static_cast<int>(std::ceil(
+                    modelBottomRight.y * protoH / inputH));
+                protoX1 = std::clamp(protoX1, 0, protoW - 1);
+                protoY1 = std::clamp(protoY1, 0, protoH - 1);
+                protoX2 = std::clamp(protoX2, protoX1 + 1, protoW);
+                protoY2 = std::clamp(protoY2, protoY1 + 1, protoH);
+
+                cv::Mat binaryMask(protoY2 - protoY1, protoX2 - protoX1,
+                                   CV_8U, cv::Scalar(0));
+                for (int y = protoY1; y < protoY2; ++y) {
+                    auto *maskRow = binaryMask.ptr<uint8_t>(y - protoY1);
+                    for (int x = protoX1; x < protoX2; ++x) {
+                        const int pixel = y * protoW + x;
+                        float logit = 0.0f;
+                        for (int channel = 0; channel < protoChannels; ++channel) {
+                            logit += coefficients[static_cast<size_t>(channel)] *
+                                     proto[channel * protoPlane + pixel];
+                        }
+                        if (logit > 0.0f) maskRow[x - protoX1] = 255;
+                    }
+                }
+
+                std::vector<std::vector<cv::Point>> contours;
+                cv::findContours(binaryMask, contours, cv::RETR_EXTERNAL,
+                                 cv::CHAIN_APPROX_SIMPLE);
+                resultContours.reserve(contours.size());
+                for (const auto &contour : contours) {
+                    if (contour.size() < 3 || cv::contourArea(contour) < 4.0) continue;
+                    std::vector<cv::Point> approximated;
+                    cv::approxPolyDP(contour, approximated, 1.5, true);
+                    if (approximated.size() < 3) continue;
+
+                    std::vector<cv::Point2f> mapped;
+                    mapped.reserve(approximated.size());
+                    for (const auto &point : approximated) {
+                        const float modelX =
+                            (point.x + protoX1 + 0.5f) * inputW / protoW;
+                        const float modelY =
+                            (point.y + protoY1 + 0.5f) * inputH / protoH;
+                        mapped.push_back(mapPointToOriginal(modelX, modelY));
+                    }
+                    resultContours.push_back(std::move(mapped));
+                }
+                return resultContours;
+            };
+
             for (int index : kept) {
                 const auto &box = boxes[static_cast<size_t>(index)];
                 Pipeline::DetectionResult detection;
@@ -459,7 +648,14 @@ void InferenceWorker::postLoop()
                 detection.y2 = static_cast<float>(box.y + box.height);
                 detection.score = scores[static_cast<size_t>(index)];
                 detection.classId = classIds[static_cast<size_t>(index)];
-                result.detections.push_back(detection);
+                if (isPose && index < static_cast<int>(candidateKeypoints.size())) {
+                    detection.keypoints =
+                        candidateKeypoints[static_cast<size_t>(index)];
+                }
+                if (isSegDfl) {
+                    detection.maskContours = buildMaskContours(index);
+                }
+                result.detections.push_back(std::move(detection));
                 if (static_cast<int>(result.detections.size()) >=
                     postCfg.maxDetections) {
                     break;
