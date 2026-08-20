@@ -11,6 +11,7 @@
 #include <vector>
 #include <onnxruntime_cxx_api.h>
 #include "app/config.h"
+#include "model_catalog.h"
 #include "pipeline.h"
 
 class InferenceWorker {
@@ -36,7 +37,9 @@ public:
     InferenceWorker(int channelId, const Config &config,
                     const std::string &inputName,
                     const std::vector<std::string> &outputNames,
-                    const std::vector<std::vector<int64_t>> &outputShapes);
+                    const std::vector<std::vector<int64_t>> &outputShapes,
+                    PostprocessKind postprocessKind,
+                    bool applyClassFilter);
     ~InferenceWorker();
 
     // 异步提交：推理在调用线程执行，后处理在独立线程执行后回调。
@@ -50,7 +53,6 @@ private:
         std::vector<Ort::Value> outputs;
         const float *outputData = nullptr;
         std::shared_ptr<void> outputGuard;
-        std::vector<int64_t> outputShape;
         int imgCols;
         int imgRows;
         float letterboxScale = 1.0f;
@@ -75,7 +77,10 @@ private:
     const Config &config_;
     std::string inputName_;
     std::vector<std::string> outputNames_;
+    std::vector<const char *> outputNamePointers_;
     std::vector<std::vector<int64_t>> outputShapes_;
+    PostprocessKind postprocessKind_ = PostprocessKind::Decoded;
+    bool applyClassFilter_ = true;
     size_t outputElementCount_ = 0;
 
     struct OutputSlot {

@@ -1,4 +1,5 @@
 #include "control_panel.h"
+#include "core/model_catalog.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -46,22 +47,11 @@ void ControlPanel::setupUi()
     auto *modelGroup = new QGroupBox("模型选择", this);
     auto *modelGroupLayout = new QVBoxLayout(modelGroup);
     modelCombo_ = new QComboBox(this);
-    modelCombo_->addItem("YOLOv8 Nano", "yolov8n");
-    modelCombo_->addItem("YOLOv8 Small", "yolov8s");
-    modelCombo_->addItem("YOLOv8 Medium", "yolov8m");
-    modelCombo_->addItem("YOLOv11 Nano", "yolov11n");
-    modelCombo_->addItem("YOLOv11 Small", "yolov11s");
-    modelCombo_->addItem("YOLOv12 Nano", "yolov12n");
-    modelCombo_->addItem("YOLO26 Nano", "yolo26n");
-    modelCombo_->addItem("YOLOv5 Nano", "yolov5n");
-    modelCombo_->addItem("YOLOv5 Small", "yolov5s");
-    modelCombo_->addItem("YOLOv5n Face", "yolov5n-face");
-    modelCombo_->addItem("YOLOv5 Gesture", "yolov5-gesture");
-    modelCombo_->addItem("YOLOv8 Fire", "yolov8-fire");
-    modelCombo_->addItem("YOLOv8 Nano Seg", "yolov8n-seg");
-    modelCombo_->addItem("YOLOv8 Small Seg", "yolov8s-seg");
-    modelCombo_->addItem("YOLOv8 Nano Pose", "yolov8n-pose");
-    modelCombo_->addItem("YOLOv8 Small Pose", "yolov8s-pose");
+    for (const auto &model : modelCatalog()) {
+        if (!model.visibleInUi) continue;
+        modelCombo_->addItem(QString::fromStdString(model.displayName),
+                             QString::fromStdString(model.id));
+    }
     // Set current
     idx = modelCombo_->findData(QString::fromStdString(config_.model().id));
     if (idx >= 0) modelCombo_->setCurrentIndex(idx);

@@ -108,17 +108,35 @@ bool PipelineManager::start(int numChannels)
             outputShapes_.emplace_back();
         }
     }
-    if (config_.model().id == "yolov5-gesture" && outputNames_.size() > 1) {
-        // The first output is already decoded. Avoid retaining the three raw
-        // detection heads, which duplicate roughly 2.3 MiB per inference.
-        outputNames_.resize(1);
-        outputShapes_.resize(1);
+    if (!modelInfo->spec) {
+        LOG_ERROR("Model has no runtime specification: " + modelInfo->id);
+        return false;
+    }
+    const auto &requestedOutputs = modelInfo->spec->requestedOutputs;
+    if (!requestedOutputs.empty()) {
+        std::vector<std::string> selectedNames;
+        std::vector<std::vector<int64_t>> selectedShapes;
+        selectedNames.reserve(requestedOutputs.size());
+        selectedShapes.reserve(requestedOutputs.size());
+        for (size_t outputIndex : requestedOutputs) {
+            if (outputIndex >= outputNames_.size()) {
+                LOG_ERROR("Requested output index is out of range for " +
+                          modelInfo->id);
+                return false;
+            }
+            selectedNames.push_back(std::move(outputNames_[outputIndex]));
+            selectedShapes.push_back(std::move(outputShapes_[outputIndex]));
+        }
+        outputNames_ = std::move(selectedNames);
+        outputShapes_ = std::move(selectedShapes);
     }
     LOG_INFO("Model output count: " + std::to_string(outputNames_.size()));
 
     for (int i = 0; i < count; i++) {
         auto worker = std::make_unique<InferenceWorker>(
-            i, config_, inputName_, outputNames_, outputShapes_);
+            i, config_, inputName_, outputNames_, outputShapes_,
+            modelInfo->spec->postprocess,
+            modelInfo->spec->applyClassFilter);
         workers_.push_back(std::move(worker));
     }
 

@@ -4,6 +4,7 @@
 #include <vector>
 #include <map>
 #include "app/config.h"
+#include "model_catalog.h"
 
 /**
  * @brief 模型管理器
@@ -19,6 +20,7 @@ public:
         std::string modelPath;   // ONNX模型路径
         bool downloaded = false; // 是否已下载
         std::vector<std::string> capabilities;  // detect, pose, seg
+        const ModelSpec *spec = nullptr;
     };
 
     explicit ModelManager(const Config &config);
