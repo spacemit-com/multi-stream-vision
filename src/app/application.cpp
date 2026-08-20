@@ -62,9 +62,14 @@ void Application::setLayout(int layout)
     config_.setLayout(layout);
 }
 
-void Application::setModel(const QString &modelId)
+bool Application::setModel(const QString &modelId)
 {
-    config_.setModelId(modelId.toStdString());
+    const std::string id = modelId.toStdString();
+    if (modelManager_ && !modelManager_->switchModel(id)) {
+        return false;
+    }
+    config_.setModelId(id);
+    return true;
 }
 
 void Application::connectSignals()
@@ -105,8 +110,11 @@ void Application::onModelChanged(const QString &modelId)
 {
     LOG_INFO("Model changed to: " + modelId.toStdString());
     pipelineManager_->stop();
-    config_.setModelId(modelId.toStdString());
-    modelManager_->switchModel(modelId.toStdString());
+    if (!setModel(modelId)) {
+        LOG_ERROR("Model switch rejected: " + modelId.toStdString());
+        pipelineManager_->start(config_.streams().layout);
+        return;
+    }
     pipelineManager_->start(config_.streams().layout);
 }
 

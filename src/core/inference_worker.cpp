@@ -1,23 +1,83 @@
 #include "inference_worker.h"
 #include "utils/logger.h"
+
+#include <algorithm>
+#include <array>
 #include <chrono>
+#include <cmath>
+#include <map>
+#include <stdexcept>
+
 #include <opencv2/dnn.hpp>
 
-InferenceWorker::InferenceWorker(int channelId, const Config &config,
-                                 const std::string &inputName,
-                                 const std::string &outputName,
-                                 const std::vector<int64_t> &outputShape)
+namespace {
+
+bool classAllowed(int classId, const std::vector<int> &filter)
+{
+    return filter.empty() ||
+           std::find(filter.begin(), filter.end(), classId) != filter.end();
+}
+
+std::vector<int> classAwareNms(const std::vector<cv::Rect2d> &boxes,
+                               const std::vector<float> &scores,
+                               const std::vector<int> &classIds,
+                               float scoreThreshold, float iouThreshold)
+{
+    std::map<int, std::vector<int>> byClass;
+    for (int i = 0; i < static_cast<int>(classIds.size()); ++i) {
+        byClass[classIds[static_cast<size_t>(i)]].push_back(i);
+    }
+
+    std::vector<int> kept;
+    for (const auto &entry : byClass) {
+        std::vector<cv::Rect2d> classBoxes;
+        std::vector<float> classScores;
+        classBoxes.reserve(entry.second.size());
+        classScores.reserve(entry.second.size());
+        for (int globalIndex : entry.second) {
+            classBoxes.push_back(boxes[static_cast<size_t>(globalIndex)]);
+            classScores.push_back(scores[static_cast<size_t>(globalIndex)]);
+        }
+
+        std::vector<int> classKept;
+        cv::dnn::NMSBoxes(classBoxes, classScores, scoreThreshold,
+                          iouThreshold, classKept);
+        for (int localIndex : classKept) {
+            kept.push_back(entry.second[static_cast<size_t>(localIndex)]);
+        }
+    }
+    std::sort(kept.begin(), kept.end(), [&scores](int lhs, int rhs) {
+        return scores[static_cast<size_t>(lhs)] > scores[static_cast<size_t>(rhs)];
+    });
+    return kept;
+}
+
+} // namespace
+
+InferenceWorker::InferenceWorker(
+    int channelId, const Config &config,
+    const std::string &inputName,
+    const std::vector<std::string> &outputNames,
+    const std::vector<std::vector<int64_t>> &outputShapes)
     : channelId_(channelId)
     , config_(config)
     , inputName_(inputName)
-    , outputName_(outputName)
-    , outputShape_(outputShape)
+    , outputNames_(outputNames)
+    , outputShapes_(outputShapes)
     , postRunning_(true)
     , postThread_(&InferenceWorker::postLoop, this)
 {
-    bool fixedOutput = outputShape_.size() == 3;
+    // Keep the zero-copy-style reusable output pool for fixed, single-output
+    // models. Multi-output DFL heads use ORT-owned buffers because every branch
+    // has a different shape.
+    if (outputNames_.size() != 1 || outputShapes_.size() != 1 ||
+        outputShapes_[0].empty()) {
+        return;
+    }
+
+    bool fixedOutput = true;
     size_t elementCount = 1;
-    for (int64_t dim : outputShape_) {
+    for (int64_t dim : outputShapes_[0]) {
         if (dim <= 0) {
             fixedOutput = false;
             break;
@@ -47,18 +107,19 @@ void InferenceWorker::submitInfer(const std::shared_ptr<Ort::Session> &session,
                                   const Pipeline::FrameResult &frameResult,
                                   ResultCallback callback)
 {
-    if (!session) { callback(InferResult{}); return; }
+    if (!session || outputNames_.empty()) {
+        callback(InferResult{});
+        return;
+    }
 
     const auto &preCfg = config_.preprocess();
     const int inputW = preCfg.imageWidth;
     const int inputH = preCfg.imageHeight;
-
-    // 前处理由各路 GPU OpenCL 前处理线程产出，这里直接用预处理张量
-    // 缺张量则直接跳过该帧。
-    const int origW = frameResult.origWidth  > 0 ? frameResult.origWidth  : inputW;
+    const int origW = frameResult.origWidth > 0 ? frameResult.origWidth : inputW;
     const int origH = frameResult.origHeight > 0 ? frameResult.origHeight : inputH;
     if (frameResult.preprocessed.empty()) {
-        callback(InferResult{}); return;
+        callback(InferResult{});
+        return;
     }
 
     PostTask task;
@@ -69,9 +130,8 @@ void InferenceWorker::submitInfer(const std::shared_ptr<Ort::Session> &session,
     task.runActive = frameResult.runActive;
     try {
         cv::Mat blob = frameResult.preprocessed;
-        float preprocessMs = frameResult.preprocessMs;
+        const float preprocessMs = frameResult.preprocessMs;
 
-        // ── 推理 ────────────────────────────────────────────────
         auto t1 = std::chrono::high_resolution_clock::now();
         std::array<int64_t, 4> inputShape = {1, 3, inputH, inputW};
         auto memInfo = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
@@ -79,17 +139,20 @@ void InferenceWorker::submitInfer(const std::shared_ptr<Ort::Session> &session,
             memInfo, blob.ptr<float>(), blob.total(),
             inputShape.data(), inputShape.size());
 
-        const char *inNames[]  = {inputName_.c_str()};
-        const char *outNames[] = {outputName_.c_str()};
+        const char *inNames[] = {inputName_.c_str()};
+        std::vector<const char *> outNames;
+        outNames.reserve(outputNames_.size());
+        for (const auto &name : outputNames_) outNames.push_back(name.c_str());
+
         int outputSlotIdx = -1;
         OutputSlot *outputSlot = nullptr;
         if (outputElementCount_ > 0) {
             std::lock_guard<std::mutex> lk(outputMutex_);
             for (int i = 0; i < static_cast<int>(outputSlots_.size()); ++i) {
-                if (!outputSlots_[i].inUse) {
-                    outputSlots_[i].inUse = true;
+                if (!outputSlots_[static_cast<size_t>(i)].inUse) {
+                    outputSlots_[static_cast<size_t>(i)].inUse = true;
                     outputSlotIdx = i;
-                    outputSlot = &outputSlots_[i];
+                    outputSlot = &outputSlots_[static_cast<size_t>(i)];
                     break;
                 }
             }
@@ -98,75 +161,60 @@ void InferenceWorker::submitInfer(const std::shared_ptr<Ort::Session> &session,
         auto tRunStart = std::chrono::high_resolution_clock::now();
         std::vector<Ort::Value> outputs;
         if (outputSlot) {
+            const auto &shape = outputShapes_[0];
             auto outputTensor = Ort::Value::CreateTensor<float>(
                 memInfo, outputSlot->data.data(), outputSlot->data.size(),
-                outputShape_.data(), outputShape_.size());
+                shape.data(), shape.size());
             tRunStart = std::chrono::high_resolution_clock::now();
             try {
                 session->Run(Ort::RunOptions{nullptr},
                              inNames, &inputTensor, 1,
-                             outNames, &outputTensor, 1);
+                             outNames.data(), &outputTensor, 1);
             } catch (...) {
                 std::lock_guard<std::mutex> lk(outputMutex_);
-                if (outputSlotIdx >= 0 &&
-                    outputSlotIdx < static_cast<int>(outputSlots_.size())) {
-                    outputSlots_[outputSlotIdx].inUse = false;
-                }
+                outputSlots_[static_cast<size_t>(outputSlotIdx)].inUse = false;
                 throw;
             }
         } else {
             tRunStart = std::chrono::high_resolution_clock::now();
             outputs = session->Run(Ort::RunOptions{nullptr},
                                    inNames, &inputTensor, 1,
-                                   outNames, 1);
+                                   outNames.data(), outNames.size());
         }
         auto t2 = std::chrono::high_resolution_clock::now();
-        float inferMs = std::chrono::duration<float, std::milli>(t2 - t1).count();
-        float ortSetupMs = std::chrono::duration<float, std::milli>(tRunStart - t1).count();
-        float ortRunMs = std::chrono::duration<float, std::milli>(t2 - tRunStart).count();
 
-        // ── 取输出，组装后处理任务 ────────────────────────────────
-        int64_t num_out = 0;
-        int64_t num_anchors = 0;
         if (outputSlot) {
-            num_out = outputShape_[1];
-            num_anchors = outputShape_[2];
             task.outputData = outputSlot->data.data();
+            task.outputShape = outputShapes_[0];
             task.outputGuard = std::shared_ptr<void>(
                 outputSlot->data.data(),
                 [this, outputSlotIdx](void *) {
                     std::lock_guard<std::mutex> lk(outputMutex_);
-                    if (outputSlotIdx >= 0 &&
-                        outputSlotIdx < static_cast<int>(outputSlots_.size())) {
-                        outputSlots_[outputSlotIdx].inUse = false;
-                    }
+                    outputSlots_[static_cast<size_t>(outputSlotIdx)].inUse = false;
                 });
         } else {
-            auto shape = outputs[0].GetTensorTypeAndShapeInfo().GetShape();
-            num_out = shape[1];
-            num_anchors = shape[2];
             task.outputs = std::move(outputs);
-            task.outputData = task.outputs[0].GetTensorData<float>();
         }
+
         task.outputCopyMs = 0.0f;
-        task.numOut      = num_out;
-        task.numAnchors  = num_anchors;
-        task.imgCols     = origW;
-        task.imgRows     = origH;
+        task.imgCols = origW;
+        task.imgRows = origH;
         task.letterboxScale = frameResult.letterboxScale;
         task.letterboxPadX = frameResult.letterboxPadX;
         task.letterboxPadY = frameResult.letterboxPadY;
         task.preprocessMs = preprocessMs;
-        task.inferMs     = inferMs;
-        task.ortSetupMs = ortSetupMs;
-        task.ortRunMs = ortRunMs;
+        task.inferMs = std::chrono::duration<float, std::milli>(t2 - t1).count();
+        task.ortSetupMs =
+            std::chrono::duration<float, std::milli>(tRunStart - t1).count();
+        task.ortRunMs =
+            std::chrono::duration<float, std::milli>(t2 - tRunStart).count();
     } catch (const std::exception &e) {
         LOG_WARN("Inference failed (ch=" + std::to_string(channelId_) +
                  "): " + e.what());
         callback(InferResult{});
         return;
     }
-    task.callback    = std::move(callback);
+    task.callback = std::move(callback);
 
     {
         std::lock_guard<std::mutex> lk(postMutex_);
@@ -177,9 +225,6 @@ void InferenceWorker::submitInfer(const std::shared_ptr<Ort::Session> &session,
 
 void InferenceWorker::postLoop()
 {
-    std::vector<float> bestScores;
-    std::vector<int> bestClassIds;
-
     while (true) {
         PostTask task;
         {
@@ -190,124 +235,249 @@ void InferenceWorker::postLoop()
             postQueue_.pop();
         }
 
-      try {
-        auto t2 = std::chrono::high_resolution_clock::now();
+        try {
+            auto t2 = std::chrono::high_resolution_clock::now();
+            const auto &postCfg = config_.postprocess();
+            const auto &modelCfg = config_.model();
+            const int inputW = config_.preprocess().imageWidth;
+            const int inputH = config_.preprocess().imageHeight;
 
-        const auto &postCfg   = config_.postprocess();
-        const int64_t num_anchors = task.numAnchors;
-        const int64_t num_out     = task.numOut;
-        const int     num_classes = static_cast<int>(num_out - 4);
-        const int inputW = config_.preprocess().imageWidth;
-        const int inputH = config_.preprocess().imageHeight;
-        const float fallbackScaleX = static_cast<float>(task.imgCols) / inputW;
-        const float fallbackScaleY = static_cast<float>(task.imgRows) / inputH;
-        const bool hasLetterbox = task.letterboxScale > 0.0f;
-        const float *data = task.outputData;
-
-        std::vector<cv::Rect> cvBoxes;
-        std::vector<float>    cvScores;
-        std::vector<int>      cvClassIds;
-        bestScores.assign(static_cast<size_t>(num_anchors), -1.f);
-        bestClassIds.assign(static_cast<size_t>(num_anchors), -1);
-
-        if (postCfg.classFilter.empty()) {
-            for (int c = 0; c < num_classes; ++c) {
-                const float *scores = data + (4 + c) * num_anchors;
-                for (int64_t a = 0; a < num_anchors; ++a) {
-                    const size_t idx = static_cast<size_t>(a);
-                    if (scores[a] > bestScores[idx]) {
-                        bestScores[idx] = scores[a];
-                        bestClassIds[idx] = c;
-                    }
+            std::vector<const float *> outputData;
+            std::vector<std::vector<int64_t>> outputShapes;
+            if (!task.outputs.empty()) {
+                outputData.reserve(task.outputs.size());
+                outputShapes.reserve(task.outputs.size());
+                for (auto &output : task.outputs) {
+                    outputData.push_back(output.GetTensorData<float>());
+                    auto info = output.GetTensorTypeAndShapeInfo();
+                    outputShapes.push_back(info.GetShape());
                 }
-            }
-        } else {
-            for (int f : postCfg.classFilter) {
-                if (f < 0 || f >= num_classes) continue;
-                const float *scores = data + (4 + f) * num_anchors;
-                for (int64_t a = 0; a < num_anchors; ++a) {
-                    const size_t idx = static_cast<size_t>(a);
-                    if (scores[a] > bestScores[idx]) {
-                        bestScores[idx] = scores[a];
-                        bestClassIds[idx] = f;
-                    }
-                }
-            }
-        }
-
-        for (int64_t a = 0; a < num_anchors; ++a) {
-            const size_t idx = static_cast<size_t>(a);
-            float best = bestScores[idx];
-            int cls = bestClassIds[idx];
-            if (best < config_.model().confThreshold) continue;
-            float cx = data[0 * num_anchors + a], cy = data[1 * num_anchors + a];
-            float w  = data[2 * num_anchors + a], h  = data[3 * num_anchors + a];
-            float x0 = cx - w / 2.f;
-            float y0 = cy - h / 2.f;
-            float x1 = cx + w / 2.f;
-            float y1 = cy + h / 2.f;
-            if (hasLetterbox) {
-                x0 = (x0 - task.letterboxPadX) * task.letterboxScale;
-                x1 = (x1 - task.letterboxPadX) * task.letterboxScale;
-                y0 = (y0 - task.letterboxPadY) * task.letterboxScale;
-                y1 = (y1 - task.letterboxPadY) * task.letterboxScale;
             } else {
-                x0 *= fallbackScaleX;
-                x1 *= fallbackScaleX;
-                y0 *= fallbackScaleY;
-                y1 *= fallbackScaleY;
+                outputData.push_back(task.outputData);
+                outputShapes.push_back(task.outputShape);
             }
-            int bx = static_cast<int>(x0);
-            int by = static_cast<int>(y0);
-            int bw = static_cast<int>(x1 - x0);
-            int bh = static_cast<int>(y1 - y0);
-            if (bw < postCfg.minBoxSize || bh < postCfg.minBoxSize) continue;
-            cvBoxes.emplace_back(bx, by, bw, bh);
-            cvScores.push_back(best);
-            cvClassIds.push_back(cls);
+            if (outputData.empty() || outputData[0] == nullptr) {
+                throw std::runtime_error("model returned no tensor data");
+            }
+
+            std::vector<cv::Rect2d> boxes;
+            std::vector<float> scores;
+            std::vector<int> classIds;
+            boxes.reserve(512);
+            scores.reserve(512);
+            classIds.reserve(512);
+
+            auto mapBoxToOriginal = [&](float x1, float y1, float x2, float y2,
+                                        float score, int classId) {
+                if (!classAllowed(classId, postCfg.classFilter)) return;
+                if (config_.preprocess().letterbox && task.letterboxScale > 0.0f) {
+                    x1 = (x1 - task.letterboxPadX) * task.letterboxScale;
+                    x2 = (x2 - task.letterboxPadX) * task.letterboxScale;
+                    y1 = (y1 - task.letterboxPadY) * task.letterboxScale;
+                    y2 = (y2 - task.letterboxPadY) * task.letterboxScale;
+                } else {
+                    x1 *= static_cast<float>(task.imgCols) / inputW;
+                    x2 *= static_cast<float>(task.imgCols) / inputW;
+                    y1 *= static_cast<float>(task.imgRows) / inputH;
+                    y2 *= static_cast<float>(task.imgRows) / inputH;
+                }
+                x1 = std::clamp(x1, 0.0f, static_cast<float>(task.imgCols));
+                y1 = std::clamp(y1, 0.0f, static_cast<float>(task.imgRows));
+                x2 = std::clamp(x2, 0.0f, static_cast<float>(task.imgCols));
+                y2 = std::clamp(y2, 0.0f, static_cast<float>(task.imgRows));
+                const float width = x2 - x1;
+                const float height = y2 - y1;
+                if (width < postCfg.minBoxSize || height < postCfg.minBoxSize) return;
+                boxes.emplace_back(x1, y1, width, height);
+                scores.push_back(score);
+                classIds.push_back(classId);
+            };
+
+            const bool isDfl = outputData.size() >= 3 &&
+                               outputData.size() % 3 == 0;
+            const auto &firstShape = outputShapes[0];
+            const bool isEndToEnd = outputData.size() == 1 &&
+                                    firstShape.size() >= 2 &&
+                                    firstShape.back() == 6;
+
+            if (isDfl) {
+                constexpr int kTensorsPerBranch = 3;
+                constexpr int kDflBins = 16;
+                for (size_t branch = 0;
+                     branch < outputData.size() / kTensorsPerBranch; ++branch) {
+                    const size_t base = branch * kTensorsPerBranch;
+                    const auto &boxShape = outputShapes[base];
+                    const auto &scoreShape = outputShapes[base + 1];
+                    if (boxShape.size() != 4 || scoreShape.size() != 4 ||
+                        boxShape[1] != 4 * kDflBins ||
+                        boxShape[2] <= 0 || boxShape[3] <= 0 ||
+                        scoreShape[1] <= 0) {
+                        throw std::runtime_error("unexpected multi-output DFL tensor shape");
+                    }
+                    const int gridH = static_cast<int>(boxShape[2]);
+                    const int gridW = static_cast<int>(boxShape[3]);
+                    const int anchors = gridH * gridW;
+                    const int numClasses = static_cast<int>(scoreShape[1]);
+                    const float strideX = static_cast<float>(inputW) / gridW;
+                    const float strideY = static_cast<float>(inputH) / gridH;
+                    const float *boxData = outputData[base];
+                    const float *scoreData = outputData[base + 1];
+                    const float *scoreSum = outputData[base + 2];
+
+                    for (int anchor = 0; anchor < anchors; ++anchor) {
+                        if (scoreSum[anchor] < modelCfg.confThreshold) continue;
+                        float bestScore = -1.0f;
+                        int bestClass = -1;
+                        for (int classId = 0; classId < numClasses; ++classId) {
+                            if (!classAllowed(classId, postCfg.classFilter)) continue;
+                            const float score = scoreData[classId * anchors + anchor];
+                            if (score > bestScore) {
+                                bestScore = score;
+                                bestClass = classId;
+                            }
+                        }
+                        if (bestClass < 0 || bestScore < modelCfg.confThreshold) continue;
+
+                        float distance[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                        for (int coord = 0; coord < 4; ++coord) {
+                            const size_t coordBase =
+                                static_cast<size_t>(coord * kDflBins * anchors + anchor);
+                            float maxLogit = boxData[coordBase];
+                            for (int bin = 1; bin < kDflBins; ++bin) {
+                                maxLogit = std::max(
+                                    maxLogit,
+                                    boxData[coordBase + static_cast<size_t>(bin * anchors)]);
+                            }
+                            float expSum = 0.0f;
+                            float weightedSum = 0.0f;
+                            for (int bin = 0; bin < kDflBins; ++bin) {
+                                const float value = std::exp(
+                                    boxData[coordBase + static_cast<size_t>(bin * anchors)] -
+                                    maxLogit);
+                                expSum += value;
+                                weightedSum += value * bin;
+                            }
+                            distance[coord] = weightedSum / expSum;
+                        }
+
+                        const int gridY = anchor / gridW;
+                        const int gridX = anchor % gridW;
+                        const float centerX = (gridX + 0.5f) * strideX;
+                        const float centerY = (gridY + 0.5f) * strideY;
+                        mapBoxToOriginal(centerX - distance[0] * strideX,
+                                         centerY - distance[1] * strideY,
+                                         centerX + distance[2] * strideX,
+                                         centerY + distance[3] * strideY,
+                                         bestScore, bestClass);
+                    }
+                }
+            } else if (isEndToEnd) {
+                const int64_t anchors = firstShape[firstShape.size() - 2];
+                const float *data = outputData[0];
+                for (int64_t anchor = 0; anchor < anchors; ++anchor) {
+                    const float *row = data + anchor * 6;
+                    const float score = row[4];
+                    if (score < modelCfg.confThreshold) continue;
+                    const int classId = std::max(0, static_cast<int>(std::round(row[5])));
+                    mapBoxToOriginal(row[0], row[1], row[2], row[3], score, classId);
+                }
+            } else {
+                if (outputData.size() != 1 ||
+                    (firstShape.size() != 2 && firstShape.size() != 3)) {
+                    throw std::runtime_error("unsupported YOLO output layout");
+                }
+                const int offset = firstShape.size() == 3 ? 1 : 0;
+                const int64_t dimA = firstShape[static_cast<size_t>(offset)];
+                const int64_t dimB = firstShape[static_cast<size_t>(offset + 1)];
+                if (dimA <= 4 || dimB <= 4 || dimA == dimB) {
+                    throw std::runtime_error("ambiguous decoded YOLO output shape");
+                }
+                const bool channelsFirst = dimA < dimB;
+                const int64_t features = channelsFirst ? dimA : dimB;
+                const int64_t anchors = channelsFirst ? dimB : dimA;
+                const int numClasses = static_cast<int>(features - 4);
+                const float *data = outputData[0];
+                auto valueAt = [&](int64_t anchor, int64_t feature) {
+                    return channelsFirst
+                               ? data[feature * anchors + anchor]
+                               : data[anchor * features + feature];
+                };
+
+                for (int64_t anchor = 0; anchor < anchors; ++anchor) {
+                    float bestScore = -1.0f;
+                    int bestClass = -1;
+                    for (int classId = 0; classId < numClasses; ++classId) {
+                        if (!classAllowed(classId, postCfg.classFilter)) continue;
+                        const float score = valueAt(anchor, 4 + classId);
+                        if (score > bestScore) {
+                            bestScore = score;
+                            bestClass = classId;
+                        }
+                    }
+                    if (bestClass < 0 || bestScore < modelCfg.confThreshold) continue;
+                    const float cx = valueAt(anchor, 0);
+                    const float cy = valueAt(anchor, 1);
+                    const float width = valueAt(anchor, 2);
+                    const float height = valueAt(anchor, 3);
+                    mapBoxToOriginal(cx - width * 0.5f, cy - height * 0.5f,
+                                     cx + width * 0.5f, cy + height * 0.5f,
+                                     bestScore, bestClass);
+                }
+            }
+
+            InferResult result;
+            result.decodeQueueMs = task.decodeQueueMs;
+            result.preprocessWaitMs = task.preprocessWaitMs;
+            result.preprocessMs = task.preprocessMs;
+            result.inferQueueMs = task.inferQueueMs;
+            result.sessionIdleMs = task.sessionIdleMs;
+            result.runActive = task.runActive;
+            result.inferMs = task.inferMs;
+            result.ortSetupMs = task.ortSetupMs;
+            result.ortRunMs = task.ortRunMs;
+            result.outputCopyMs = task.outputCopyMs;
+
+            std::vector<int> kept;
+            if (isEndToEnd) {
+                kept.resize(boxes.size());
+                for (int i = 0; i < static_cast<int>(kept.size()); ++i) kept[i] = i;
+                std::sort(kept.begin(), kept.end(), [&scores](int lhs, int rhs) {
+                    return scores[static_cast<size_t>(lhs)] >
+                           scores[static_cast<size_t>(rhs)];
+                });
+            } else {
+                kept = classAwareNms(boxes, scores, classIds,
+                                     modelCfg.confThreshold,
+                                     modelCfg.iouThreshold);
+            }
+            for (int index : kept) {
+                const auto &box = boxes[static_cast<size_t>(index)];
+                Pipeline::DetectionResult detection;
+                detection.x1 = static_cast<float>(box.x);
+                detection.y1 = static_cast<float>(box.y);
+                detection.x2 = static_cast<float>(box.x + box.width);
+                detection.y2 = static_cast<float>(box.y + box.height);
+                detection.score = scores[static_cast<size_t>(index)];
+                detection.classId = classIds[static_cast<size_t>(index)];
+                result.detections.push_back(detection);
+                if (static_cast<int>(result.detections.size()) >=
+                    postCfg.maxDetections) {
+                    break;
+                }
+            }
+
+            auto t3 = std::chrono::high_resolution_clock::now();
+            result.postprocessMs =
+                std::chrono::duration<float, std::milli>(t3 - t2).count();
+            result.totalMs = result.decodeQueueMs + result.preprocessWaitMs +
+                             result.preprocessMs + result.inferQueueMs +
+                             result.inferMs + result.outputCopyMs +
+                             result.postprocessMs;
+            task.callback(std::move(result));
+        } catch (const std::exception &e) {
+            LOG_WARN("Postprocess failed (ch=" + std::to_string(channelId_) +
+                     "): " + e.what());
+            if (task.callback) task.callback(InferResult{});
         }
-
-        std::vector<int> indices;
-        if (!cvBoxes.empty())
-            cv::dnn::NMSBoxes(cvBoxes, cvScores, config_.model().confThreshold,
-                              config_.model().iouThreshold, indices);
-
-        InferResult result;
-        result.decodeQueueMs = task.decodeQueueMs;
-        result.preprocessWaitMs = task.preprocessWaitMs;
-        result.preprocessMs = task.preprocessMs;
-        result.inferQueueMs = task.inferQueueMs;
-        result.sessionIdleMs = task.sessionIdleMs;
-        result.runActive = task.runActive;
-        result.inferMs      = task.inferMs;
-        result.ortSetupMs = task.ortSetupMs;
-        result.ortRunMs = task.ortRunMs;
-        result.outputCopyMs = task.outputCopyMs;
-        for (int idx : indices) {
-            const auto &r = cvBoxes[idx];
-            Pipeline::DetectionResult det;
-            det.x1      = static_cast<float>(std::max(0, r.x));
-            det.y1      = static_cast<float>(std::max(0, r.y));
-            det.x2      = static_cast<float>(std::min(task.imgCols, r.x + r.width));
-            det.y2      = static_cast<float>(std::min(task.imgRows, r.y + r.height));
-            det.score   = cvScores[idx];
-            det.classId = cvClassIds[idx];
-            result.detections.push_back(det);
-            if (static_cast<int>(result.detections.size()) >= postCfg.maxDetections) break;
-        }
-
-        auto t3 = std::chrono::high_resolution_clock::now();
-        result.postprocessMs = std::chrono::duration<float, std::milli>(t3 - t2).count();
-        result.totalMs = result.decodeQueueMs + result.preprocessWaitMs +
-                         result.preprocessMs + result.inferQueueMs +
-                         result.inferMs + result.outputCopyMs +
-                         result.postprocessMs;
-
-        task.callback(std::move(result));
-      } catch (const std::exception &e) {
-        LOG_WARN("Postprocess failed (ch=" + std::to_string(channelId_) +
-                 "): " + e.what());
-        if (task.callback) task.callback(InferResult{});
-      }
     }
 }

@@ -14,14 +14,12 @@
 - 多个 ORT Session 并行运行 SpaceMIT EP；默认 8 Session、每 Session 1 个 EP 线程。
 - 每通道 latest-only 队列、跨通道轮询和异步后处理，过载时优先处理新帧。
 - 视频显示和算法通路分别限帧；关闭视频显示后不再构造显示帧或上传纹理。
-- UI 可切换布局、显示模式和 YOLOv8n/s/m 模型；切换时会停止并重新启动流水线。
+- UI 可切换布局、显示模式以及 YOLOv5、YOLOv8、YOLOv11、YOLOv12、YOLO26 检测模型；切换时会停止并重新启动流水线。
 
 ## 当前限制
 
 - 当前仓库只完整实现了本地文件输入。RTSP/RTMP/HTTP URL 会被识别为网络源，但实际帧需要外部 StreamManager 注入，本仓库没有包含该接入实现。
-- 当前后处理只支持形如 `[1, 4 + classes, anchors]` 的已解码 YOLO 检测输出。姿态、分割和其他原始输出格式尚未接入。
-- UI 当前只列出 YOLOv8n、YOLOv8s、YOLOv8m。`ModelManager` 中虽然登记了其他模型，但不代表当前后处理已支持。
-- `-m/--model` 参数会修改配置 ID，但当前启动顺序不会同步更新 `ModelManager`；启动时切模型应修改 YAML，运行中可使用 UI。
+- 检测后处理支持 `[1, 4 + classes, anchors]` / `[1, anchors, 4 + classes]` 单输出、YOLOv11 多分支 DFL 输出以及 YOLO26 `[1, anchors, 6]` 端到端输出。姿态和分割输出仍未接入。
 - `nms_type`、tracker、`num_threads`、`providers`、`queue_size` 等字段目前只被解析或保留，尚未参与实际执行，详见“配置说明”。
 
 ## 运行架构
@@ -87,10 +85,11 @@ yolo-demo/
 │   └── default.yaml
 ├── assets/
 │   ├── 1.mp4 ... 7.mp4
-│   └── yolov8/
-│       ├── yolov8n.q.onnx
-│       ├── yolov8s.q.onnx
-│       └── yolov8m.q.onnx
+│   ├── yolov5/       # yolov5n/s
+│   ├── yolov8/       # yolov8n/s/m
+│   ├── yolov11/      # yolo11n/s，9 个 DFL 输出
+│   ├── yolo12/       # yolo12n
+│   └── yolo26/       # yolo26n，端到端 NMS 输出
 ├── tests/
 │   ├── frame_rate_limiter_test.cpp
 │   └── preprocess_scheduler_test.cpp
@@ -204,6 +203,12 @@ sudo dpkg -i ../yolo-demo_*.deb
 
 ```text
 /usr/share/yolo-demo/yolov8/yolov8n.q.onnx
+/usr/share/yolo-demo/yolov11/yolo11n.q.onnx
+/usr/share/yolo-demo/yolov11/yolo11s.q.onnx
+/usr/share/yolo-demo/yolo12/yolo12n.q.onnx
+/usr/share/yolo-demo/yolo26/yolo26n.q.onnx
+/usr/share/yolo-demo/yolov5/yolov5n.q.onnx
+/usr/share/yolo-demo/yolov5/yolov5s.q.onnx
 /usr/share/yolo-demo/1.mp4
 ...
 /usr/share/yolo-demo/7.mp4
@@ -221,6 +226,18 @@ streams:
 ```
 
 从源码目录直接运行时，也必须确保这些安装路径存在，或者复制并修改一份 YAML 指向实际文件。
+
+新增模型来自 `https://archive.spacemit.com/spacemit-ai/model_zoo/vision/`，
+文件校验值记录在 `assets/MODELS.sha256`。
+
+| 模型 ID | 模型文件 | 输出布局 |
+| --- | --- | --- |
+| `yolov11n` | `yolov11/yolo11n.q.onnx` | 3 组 box / class / score-sum DFL 分支，共 9 个输出 |
+| `yolov11s` | `yolov11/yolo11s.q.onnx` | 3 组 box / class / score-sum DFL 分支，共 9 个输出 |
+| `yolov12n` | `yolo12/yolo12n.q.onnx` | `[1, 84, 8400]` |
+| `yolo26n` | `yolo26/yolo26n.q.onnx` | `[1, 300, 6]`，模型内已执行 NMS |
+| `yolov5n` | `yolov5/yolov5n.q.onnx` | `[1, 84, 8400]` |
+| `yolov5s` | `yolov5/yolov5s.q.onnx` | `[1, 84, 8400]` |
 
 ## 运行
 
@@ -255,7 +272,7 @@ DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
 ```text
 -c, --config <path>   配置文件
 -l, --layout <num>    布局路数；当前有效值为 4、9、12
--m, --model <id>      模型 ID；当前启动阶段存在同步限制，优先改 YAML
+-m, --model <id>      模型 ID
 -h, --help
 -v, --version
 ```
@@ -263,8 +280,11 @@ DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
 示例：
 
 ```bash
-./build/yolo-demo -c configs/default.yaml -l 12
+./build/yolo-demo -c configs/default.yaml -l 12 -m yolov11n
 ```
+
+可用的检测模型 ID：`yolov5n`、`yolov5s`、`yolov8n`、`yolov8s`、
+`yolov8m`、`yolov11n`、`yolov11s`、`yolov12n`、`yolo26n`。
 
 ### 自动化环境变量
 

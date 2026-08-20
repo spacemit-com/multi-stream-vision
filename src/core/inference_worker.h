@@ -35,8 +35,8 @@ public:
 
     InferenceWorker(int channelId, const Config &config,
                     const std::string &inputName,
-                    const std::string &outputName,
-                    const std::vector<int64_t> &outputShape);
+                    const std::vector<std::string> &outputNames,
+                    const std::vector<std::vector<int64_t>> &outputShapes);
     ~InferenceWorker();
 
     // 异步提交：推理在调用线程执行，后处理在独立线程执行后回调。
@@ -50,8 +50,7 @@ private:
         std::vector<Ort::Value> outputs;
         const float *outputData = nullptr;
         std::shared_ptr<void> outputGuard;
-        int64_t numOut;
-        int64_t numAnchors;
+        std::vector<int64_t> outputShape;
         int imgCols;
         int imgRows;
         float letterboxScale = 1.0f;
@@ -75,8 +74,8 @@ private:
     int channelId_;
     const Config &config_;
     std::string inputName_;
-    std::string outputName_;
-    std::vector<int64_t> outputShape_;
+    std::vector<std::string> outputNames_;
+    std::vector<std::vector<int64_t>> outputShapes_;
     size_t outputElementCount_ = 0;
 
     struct OutputSlot {

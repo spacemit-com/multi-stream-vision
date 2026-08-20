@@ -85,22 +85,33 @@ bool PipelineManager::start(int numChannels)
     }
 
     Ort::AllocatorWithDefaultOptions alloc;
-    inputName_  = sessions_[0]->GetInputNameAllocated(0, alloc).get();
-    outputName_ = sessions_[0]->GetOutputNameAllocated(0, alloc).get();
-    std::vector<int64_t> outputShape;
-    try {
-        outputShape = sessions_[0]
-                          ->GetOutputTypeInfo(0)
-                          .GetTensorTypeAndShapeInfo()
-                          .GetShape();
-    } catch (const std::exception &e) {
-        LOG_WARN("Failed to query output shape, fallback to ORT allocated outputs: " +
-                 std::string(e.what()));
+    inputName_ = sessions_[0]->GetInputNameAllocated(0, alloc).get();
+    outputNames_.clear();
+    outputShapes_.clear();
+    const size_t outputCount = sessions_[0]->GetOutputCount();
+    outputNames_.reserve(outputCount);
+    outputShapes_.reserve(outputCount);
+    for (size_t outputIndex = 0; outputIndex < outputCount; ++outputIndex) {
+        outputNames_.push_back(
+            sessions_[0]->GetOutputNameAllocated(outputIndex, alloc).get());
+        try {
+            // Keep TypeInfo alive while reading TensorTypeAndShapeInfo. Chaining
+            // these calls leaves the latter referring to a destroyed temporary
+            // with the ONNX Runtime version shipped on the board.
+            auto typeInfo = sessions_[0]->GetOutputTypeInfo(outputIndex);
+            auto tensorInfo = typeInfo.GetTensorTypeAndShapeInfo();
+            outputShapes_.push_back(tensorInfo.GetShape());
+        } catch (const std::exception &e) {
+            LOG_WARN("Failed to query output shape for " + outputNames_.back() +
+                     ", fallback to ORT allocated output: " + e.what());
+            outputShapes_.emplace_back();
+        }
     }
+    LOG_INFO("Model output count: " + std::to_string(outputNames_.size()));
 
     for (int i = 0; i < count; i++) {
         auto worker = std::make_unique<InferenceWorker>(
-            i, config_, inputName_, outputName_, outputShape);
+            i, config_, inputName_, outputNames_, outputShapes_);
         workers_.push_back(std::move(worker));
     }
 

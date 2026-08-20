@@ -53,7 +53,8 @@ private:
 
     std::vector<std::shared_ptr<Ort::Session>> sessions_;
     std::string inputName_;
-    std::string outputName_;
+    std::vector<std::string> outputNames_;
+    std::vector<std::vector<int64_t>> outputShapes_;
 
     std::vector<ChannelStats> stats_;
 };
