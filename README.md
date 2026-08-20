@@ -14,12 +14,12 @@
 - 多个 ORT Session 并行运行 SpaceMIT EP；默认 8 Session、每 Session 1 个 EP 线程。
 - 每通道 latest-only 队列、跨通道轮询和异步后处理，过载时优先处理新帧。
 - 视频显示和算法通路分别限帧；关闭视频显示后不再构造显示帧或上传纹理。
-- UI 可切换布局、显示模式、YOLO 检测模型以及 YOLOv8 Pose/Seg 模型；切换时会停止并重新启动流水线。
+- UI 可切换布局、显示模式、通用检测、人脸、手势、火焰以及 YOLOv8 Pose/Seg 模型；切换时会停止并重新启动流水线。
 
 ## 当前限制
 
 - 当前仓库只完整实现了本地文件输入。RTSP/RTMP/HTTP URL 会被识别为网络源，但实际帧需要外部 StreamManager 注入，本仓库没有包含该接入实现。
-- 后处理支持通用单输出检测、YOLOv11 多分支 DFL、YOLO26 端到端输出、YOLOv8 Pose `[1,56,8400]` 以及 YOLOv8 Seg 13 输出 DFL 格式。
+- 后处理支持通用单输出检测、YOLOv5 Face 原始检测头、YOLOv5 Gesture 解码输出、YOLOv11/YOLOv8 Fire 多分支 DFL、YOLO26 端到端输出、YOLOv8 Pose `[1,56,8400]` 以及 YOLOv8 Seg 13 输出 DFL 格式。
 - `nms_type`、tracker、`num_threads`、`providers`、`queue_size` 等字段目前只被解析或保留，尚未参与实际执行，详见“配置说明”。
 
 ## 运行架构
@@ -85,8 +85,9 @@ yolo-demo/
 │   └── default.yaml
 ├── assets/
 │   ├── 1.mp4 ... 7.mp4
-│   ├── yolov5/       # yolov5n/s
-│   ├── yolov8/       # yolov8n/s/m
+│   ├── yolov5/       # yolov5n/s、gesture
+│   ├── yolov5_face/  # yolov5n-face
+│   ├── yolov8/       # yolov8n/s/m、fire
 │   ├── yolov8_pose/  # yolov8n/s-pose
 │   ├── yolov8_seg/   # yolov8n/s-seg
 │   ├── yolov11/      # yolo11n/s，9 个 DFL 输出
@@ -211,6 +212,9 @@ sudo dpkg -i ../yolo-demo_*.deb
 /usr/share/yolo-demo/yolo26/yolo26n.q.onnx
 /usr/share/yolo-demo/yolov5/yolov5n.q.onnx
 /usr/share/yolo-demo/yolov5/yolov5s.q.onnx
+/usr/share/yolo-demo/yolov5/yolov5_gesture.q.onnx
+/usr/share/yolo-demo/yolov5_face/yolov5n-face_cut.q.onnx
+/usr/share/yolo-demo/yolov8/yolov8_fire.q.onnx
 /usr/share/yolo-demo/yolov8_pose/yolov8n-pose.q.onnx
 /usr/share/yolo-demo/yolov8_pose/yolov8s-pose.q.onnx
 /usr/share/yolo-demo/yolov8_seg/yolov8n-seg.q.onnx
@@ -251,6 +255,9 @@ sudo ./scripts/download_models.sh /usr/share/yolo-demo
 | `yolo26n` | `yolo26/yolo26n.q.onnx` | `[1, 300, 6]`，模型内已执行 NMS |
 | `yolov5n` | `yolov5/yolov5n.q.onnx` | `[1, 84, 8400]` |
 | `yolov5s` | `yolov5/yolov5s.q.onnx` | `[1, 84, 8400]` |
+| `yolov5n-face` | `yolov5_face/yolov5n-face_cut.q.onnx` | 3 个 `[1,3,H,W,16]` 原始检测头 |
+| `yolov5-gesture` | `yolov5/yolov5_gesture.q.onnx` | `[1,25200,24]`，objectness 与 19 类分数 |
+| `yolov8-fire` | `yolov8/yolov8_fire.q.onnx` | 3 组 box / class / score-sum DFL 分支，共 9 个输出 |
 | `yolov8n-pose` | `yolov8_pose/yolov8n-pose.q.onnx` | `[1, 56, 8400]`，17×3关键点 |
 | `yolov8s-pose` | `yolov8_pose/yolov8s-pose.q.onnx` | `[1, 56, 8400]`，17×3关键点 |
 | `yolov8n-seg` | `yolov8_seg/yolov8n-seg.q.onnx` | 13输出：DFL检测头、mask coefficient、prototype |
@@ -302,7 +309,8 @@ DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
 
 可用模型 ID：`yolov5n`、`yolov5s`、`yolov8n`、`yolov8s`、
 `yolov8m`、`yolov11n`、`yolov11s`、`yolov12n`、`yolo26n`、
-`yolov8n-pose`、`yolov8s-pose`、`yolov8n-seg`、`yolov8s-seg`。
+`yolov5n-face`、`yolov5-gesture`、`yolov8-fire`、`yolov8n-pose`、
+`yolov8s-pose`、`yolov8n-seg`、`yolov8s-seg`。
 
 ### 自动化环境变量
 

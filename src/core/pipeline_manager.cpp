@@ -108,6 +108,12 @@ bool PipelineManager::start(int numChannels)
             outputShapes_.emplace_back();
         }
     }
+    if (config_.model().id == "yolov5-gesture" && outputNames_.size() > 1) {
+        // The first output is already decoded. Avoid retaining the three raw
+        // detection heads, which duplicate roughly 2.3 MiB per inference.
+        outputNames_.resize(1);
+        outputShapes_.resize(1);
+    }
     LOG_INFO("Model output count: " + std::to_string(outputNames_.size()));
 
     for (int i = 0; i < count; i++) {

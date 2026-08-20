@@ -19,6 +19,11 @@ bool classAllowed(int classId, const std::vector<int> &filter)
            std::find(filter.begin(), filter.end(), classId) != filter.end();
 }
 
+float sigmoid(float value)
+{
+    return 1.0f / (1.0f + std::exp(-value));
+}
+
 std::vector<int> classAwareNms(const std::vector<cv::Rect2d> &boxes,
                                const std::vector<float> &scores,
                                const std::vector<int> &classIds,
@@ -282,6 +287,14 @@ void InferenceWorker::postLoop()
             scores.reserve(512);
             classIds.reserve(512);
 
+            const std::string &modelId = modelCfg.id;
+            const bool isPose = modelId.find("-pose") != std::string::npos;
+            const bool isSeg = modelId.find("-seg") != std::string::npos;
+            const bool isFace = modelId == "yolov5n-face" ||
+                                modelId == "yolov5-face";
+            const bool isGesture = modelId == "yolov5-gesture";
+            const bool ignoreClassFilter = isGesture;
+
             auto mapPointToOriginal = [&](float x, float y) {
                 if (config_.preprocess().letterbox && task.letterboxScale > 0.0f) {
                     x = (x - task.letterboxPadX) * task.letterboxScale;
@@ -297,7 +310,8 @@ void InferenceWorker::postLoop()
 
             auto mapBoxToOriginal = [&](float x1, float y1, float x2, float y2,
                                         float score, int classId) -> bool {
-                if (!classAllowed(classId, postCfg.classFilter)) return false;
+                if (!ignoreClassFilter &&
+                    !classAllowed(classId, postCfg.classFilter)) return false;
                 const cv::Point2f topLeft = mapPointToOriginal(x1, y1);
                 const cv::Point2f bottomRight = mapPointToOriginal(x2, y2);
                 x1 = topLeft.x;
@@ -317,18 +331,101 @@ void InferenceWorker::postLoop()
                 return true;
             };
 
-            const std::string &modelId = modelCfg.id;
-            const bool isPose = modelId.find("-pose") != std::string::npos;
-            const bool isSeg = modelId.find("-seg") != std::string::npos;
             const bool isSegDfl = isSeg && outputData.size() == 13;
-            const bool isDfl = !isSeg && outputData.size() >= 3 &&
+            const bool isDfl = !isSeg && !isFace && !isGesture &&
+                               outputData.size() >= 3 &&
                                outputData.size() % 3 == 0;
             const auto &firstShape = outputShapes[0];
             const bool isEndToEnd = outputData.size() == 1 &&
                                     firstShape.size() >= 2 &&
                                     firstShape.back() == 6;
 
-            if (isDfl || isSegDfl) {
+            if (isFace) {
+                static constexpr float kAnchors[3][3][2] = {
+                    {{4.0f, 5.0f}, {8.0f, 10.0f}, {13.0f, 16.0f}},
+                    {{23.0f, 29.0f}, {43.0f, 55.0f}, {73.0f, 105.0f}},
+                    {{146.0f, 217.0f}, {231.0f, 300.0f}, {335.0f, 433.0f}}
+                };
+                constexpr int kFaceFeatures = 16;
+                if (outputData.size() != 3 || outputShapes.size() != 3) {
+                    throw std::runtime_error("YOLOv5-Face expected three detection heads");
+                }
+                for (size_t branch = 0; branch < outputData.size(); ++branch) {
+                    const auto &shape = outputShapes[branch];
+                    if (shape.size() != 5 || shape[0] != 1 || shape[1] != 3 ||
+                        shape[2] <= 0 || shape[3] <= 0 ||
+                        shape[4] != kFaceFeatures) {
+                        throw std::runtime_error("unexpected YOLOv5-Face output layout");
+                    }
+                    const int gridH = static_cast<int>(shape[2]);
+                    const int gridW = static_cast<int>(shape[3]);
+                    const float strideX = static_cast<float>(inputW) / gridW;
+                    const float strideY = static_cast<float>(inputH) / gridH;
+                    const float *data = outputData[branch];
+                    for (int anchor = 0; anchor < 3; ++anchor) {
+                        for (int gridY = 0; gridY < gridH; ++gridY) {
+                            for (int gridX = 0; gridX < gridW; ++gridX) {
+                                const size_t offset =
+                                    (((static_cast<size_t>(anchor) * gridH + gridY) *
+                                      gridW + gridX) * kFaceFeatures);
+                                const float objectness = sigmoid(data[offset + 4]);
+                                const float score = objectness * sigmoid(data[offset + 15]);
+                                if (score < modelCfg.confThreshold) continue;
+                                const float centerX =
+                                    (sigmoid(data[offset]) * 2.0f - 0.5f + gridX) *
+                                    strideX;
+                                const float centerY =
+                                    (sigmoid(data[offset + 1]) * 2.0f - 0.5f + gridY) *
+                                    strideY;
+                                const float widthScale = sigmoid(data[offset + 2]) * 2.0f;
+                                const float heightScale = sigmoid(data[offset + 3]) * 2.0f;
+                                const float width = widthScale * widthScale *
+                                    kAnchors[branch][anchor][0];
+                                const float height = heightScale * heightScale *
+                                    kAnchors[branch][anchor][1];
+                                mapBoxToOriginal(centerX - width * 0.5f,
+                                                 centerY - height * 0.5f,
+                                                 centerX + width * 0.5f,
+                                                 centerY + height * 0.5f,
+                                                 score, 0);
+                            }
+                        }
+                    }
+                }
+            } else if (isGesture) {
+                if (firstShape.size() != 3 || firstShape[0] != 1 ||
+                    firstShape[1] <= 0 || firstShape[2] != 24) {
+                    throw std::runtime_error("unexpected YOLOv5-Gesture output layout");
+                }
+                const int64_t anchors = firstShape[1];
+                constexpr int kFeatures = 24;
+                constexpr int kClassCount = kFeatures - 5;
+                const float *data = outputData[0];
+                for (int64_t anchor = 0; anchor < anchors; ++anchor) {
+                    const float *row = data + anchor * kFeatures;
+                    const float objectness = row[4];
+                    if (objectness < modelCfg.confThreshold) continue;
+                    float bestScore = -1.0f;
+                    int bestClass = -1;
+                    for (int classId = 0; classId < kClassCount; ++classId) {
+                        const float score = objectness * row[5 + classId];
+                        if (score > bestScore) {
+                            bestScore = score;
+                            bestClass = classId;
+                        }
+                    }
+                    if (bestClass < 0 || bestScore < modelCfg.confThreshold) continue;
+                    const float centerX = row[0];
+                    const float centerY = row[1];
+                    const float width = row[2];
+                    const float height = row[3];
+                    mapBoxToOriginal(centerX - width * 0.5f,
+                                     centerY - height * 0.5f,
+                                     centerX + width * 0.5f,
+                                     centerY + height * 0.5f,
+                                     bestScore, bestClass);
+                }
+            } else if (isDfl || isSegDfl) {
                 constexpr int kTensorsPerBranch = 3;
                 constexpr int kDflBins = 16;
                 const size_t branchCount = isSegDfl ? 3 :
