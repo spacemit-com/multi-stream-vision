@@ -27,36 +27,19 @@ bool ModelManager::init()
 
 void ModelManager::scanModels()
 {
-    // Known models (matches ai-sdk gateway KNOWN_MODELS)
-    struct KnownModel {
-        std::string id, name, modelFile;
-        std::vector<std::string> caps;
-    };
-
-    std::vector<KnownModel> knownModels = {
-        {"yolov8n", "YOLOv8 Nano", "yolov8/yolov8n.q.onnx", {"detect"}},
-        {"yolov8s", "YOLOv8 Small", "yolov8/yolov8s.q.onnx", {"detect"}},
-        {"yolov8m", "YOLOv8 Medium", "yolov8/yolov8m.q.onnx", {"detect"}},
-        {"yolov11n", "YOLOv11 Nano", "yolov11/yolov11n.q.onnx", {"detect"}},
-        {"yolov11s", "YOLOv11 Small", "yolov11/yolov11s.q.onnx", {"detect"}},
-        {"yolov11m", "YOLOv11 Medium", "yolov11/yolov11m.q.onnx", {"detect"}},
-        {"yolov8-pose", "YOLOv8 Pose", "yolov8_pose/yolov8n-pose.q.onnx", {"pose"}},
-        {"yolov8-seg", "YOLOv8 Seg", "yolov8_seg/yolov8n-seg.q.onnx", {"seg"}},
-        {"yolov5-face", "YOLOv5 Face", "yolov5_face/yolov5n-face.q.onnx", {"detect", "face"}},
-    };
-
     std::string cacheDir = expandPath(config_.model().cacheDir);
     std::string configDir = config_.model().configDir;
 
-    for (const auto &km : knownModels) {
+    for (const auto &spec : modelCatalog()) {
         ModelInfo info;
-        info.id = km.id;
-        info.name = km.name;
-        info.configPath = configDir + "/" + km.id + ".yaml";
-        info.modelPath = cacheDir + "/" + km.modelFile;
+        info.id = spec.id;
+        info.name = spec.displayName;
+        info.configPath = configDir + "/" + spec.id + ".yaml";
+        info.modelPath = cacheDir + "/" + spec.modelFile;
         info.downloaded = checkModelExists(info.modelPath);
-        info.capabilities = km.caps;
-        models_[km.id] = info;
+        info.capabilities = spec.capabilities;
+        info.spec = &spec;
+        models_[spec.id] = std::move(info);
     }
 }
 

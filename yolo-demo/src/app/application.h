@@ -25,7 +25,7 @@ public:
 
     // CLI overrides
     void setLayout(int layout);
-    void setModel(const QString &modelId);
+    bool setModel(const QString &modelId);
 
 public slots:
     void onLayoutChanged(int layout);

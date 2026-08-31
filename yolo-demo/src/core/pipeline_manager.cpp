@@ -6,6 +6,7 @@
 #include "spacemit_ort_env.h"
 #include <QMetaObject>
 #include <algorithm>
+#include <cstdlib>
 #include <unordered_map>
 
 namespace {
@@ -85,22 +86,57 @@ bool PipelineManager::start(int numChannels)
     }
 
     Ort::AllocatorWithDefaultOptions alloc;
-    inputName_  = sessions_[0]->GetInputNameAllocated(0, alloc).get();
-    outputName_ = sessions_[0]->GetOutputNameAllocated(0, alloc).get();
-    std::vector<int64_t> outputShape;
-    try {
-        outputShape = sessions_[0]
-                          ->GetOutputTypeInfo(0)
-                          .GetTensorTypeAndShapeInfo()
-                          .GetShape();
-    } catch (const std::exception &e) {
-        LOG_WARN("Failed to query output shape, fallback to ORT allocated outputs: " +
-                 std::string(e.what()));
+    inputName_ = sessions_[0]->GetInputNameAllocated(0, alloc).get();
+    outputNames_.clear();
+    outputShapes_.clear();
+    const size_t outputCount = sessions_[0]->GetOutputCount();
+    outputNames_.reserve(outputCount);
+    outputShapes_.reserve(outputCount);
+    for (size_t outputIndex = 0; outputIndex < outputCount; ++outputIndex) {
+        outputNames_.push_back(
+            sessions_[0]->GetOutputNameAllocated(outputIndex, alloc).get());
+        try {
+            // Keep TypeInfo alive while reading TensorTypeAndShapeInfo. Chaining
+            // these calls leaves the latter referring to a destroyed temporary
+            // with the ONNX Runtime version shipped on the board.
+            auto typeInfo = sessions_[0]->GetOutputTypeInfo(outputIndex);
+            auto tensorInfo = typeInfo.GetTensorTypeAndShapeInfo();
+            outputShapes_.push_back(tensorInfo.GetShape());
+        } catch (const std::exception &e) {
+            LOG_WARN("Failed to query output shape for " + outputNames_.back() +
+                     ", fallback to ORT allocated output: " + e.what());
+            outputShapes_.emplace_back();
+        }
     }
+    if (!modelInfo->spec) {
+        LOG_ERROR("Model has no runtime specification: " + modelInfo->id);
+        return false;
+    }
+    const auto &requestedOutputs = modelInfo->spec->requestedOutputs;
+    if (!requestedOutputs.empty()) {
+        std::vector<std::string> selectedNames;
+        std::vector<std::vector<int64_t>> selectedShapes;
+        selectedNames.reserve(requestedOutputs.size());
+        selectedShapes.reserve(requestedOutputs.size());
+        for (size_t outputIndex : requestedOutputs) {
+            if (outputIndex >= outputNames_.size()) {
+                LOG_ERROR("Requested output index is out of range for " +
+                          modelInfo->id);
+                return false;
+            }
+            selectedNames.push_back(std::move(outputNames_[outputIndex]));
+            selectedShapes.push_back(std::move(outputShapes_[outputIndex]));
+        }
+        outputNames_ = std::move(selectedNames);
+        outputShapes_ = std::move(selectedShapes);
+    }
+    LOG_INFO("Model output count: " + std::to_string(outputNames_.size()));
 
     for (int i = 0; i < count; i++) {
         auto worker = std::make_unique<InferenceWorker>(
-            i, config_, inputName_, outputName_, outputShape);
+            i, config_, inputName_, outputNames_, outputShapes_,
+            modelInfo->spec->postprocess,
+            modelInfo->spec->applyClassFilter);
         workers_.push_back(std::move(worker));
     }
 
@@ -238,6 +274,20 @@ void PipelineManager::onFrameProcessed(const Pipeline::FrameResult &result)
 }
 void PipelineManager::handleInferResult(int ch, InferenceWorker::InferResult inferResult)
 {
+    static const bool logResultDetails =
+        std::getenv("YOLO_LOG_RESULT_DETAILS") != nullptr;
+    if (logResultDetails) {
+        size_t keypointCount = 0;
+        size_t contourCount = 0;
+        for (const auto &detection : inferResult.detections) {
+            keypointCount += detection.keypoints.size();
+            contourCount += detection.maskContours.size();
+        }
+        LOG_INFO("RESULT ch=" + std::to_string(ch) +
+                 " det=" + std::to_string(inferResult.detections.size()) +
+                 " keypoints=" + std::to_string(keypointCount) +
+                 " contours=" + std::to_string(contourCount));
+    }
     if (ch >= 0 && ch < static_cast<int>(stats_.size())) {
         auto &s = stats_[ch];
         addInferResult(s, inferResult);

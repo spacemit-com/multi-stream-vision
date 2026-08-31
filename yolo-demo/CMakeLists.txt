@@ -66,7 +66,9 @@ set(CORE_SOURCES
     src/core/inference_dispatcher.cpp
     src/core/pipeline_manager.cpp
     src/core/inference_worker.cpp
+    src/core/model_catalog.cpp
     src/core/model_manager.cpp
+    src/core/postprocessor.cpp
     src/core/file_source.cpp
     src/core/perf_stats.h
     src/core/perf_stats.cpp
@@ -140,6 +142,29 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
     add_test(NAME frame_rate_limiter_test COMMAND frame_rate_limiter_test)
+
+    add_executable(model_catalog_test
+        tests/model_catalog_test.cpp
+        src/core/model_catalog.cpp
+    )
+    target_include_directories(model_catalog_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    add_test(NAME model_catalog_test COMMAND model_catalog_test)
+
+    add_executable(postprocessor_test
+        tests/postprocessor_test.cpp
+        src/core/postprocessor.cpp
+    )
+    target_include_directories(postprocessor_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${OpenCV_INCLUDE_DIRS}
+    )
+    target_link_libraries(postprocessor_test PRIVATE
+        Qt5::Core
+        ${OpenCV_LIBS}
+    )
+    add_test(NAME postprocessor_test COMMAND postprocessor_test)
 endif()
 
 # ============================================================================

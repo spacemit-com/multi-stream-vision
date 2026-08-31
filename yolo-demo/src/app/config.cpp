@@ -74,6 +74,8 @@ bool Config::load(const std::string &path)
             postprocess_.nmsType = node["nms_type"].as<std::string>("standard");
             postprocess_.maxDetections = node["max_detections"].as<int>(100);
             postprocess_.minBoxSize = node["min_box_size"].as<int>(10);
+            postprocess_.keypointThreshold =
+                node["keypoint_threshold"].as<float>(0.2f);
             if (node["class_filter"]) {
                 postprocess_.classFilter.clear();
                 for (const auto &v : node["class_filter"]) {

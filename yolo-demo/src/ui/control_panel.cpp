@@ -1,4 +1,5 @@
 #include "control_panel.h"
+#include "core/model_catalog.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -46,9 +47,11 @@ void ControlPanel::setupUi()
     auto *modelGroup = new QGroupBox("模型选择", this);
     auto *modelGroupLayout = new QVBoxLayout(modelGroup);
     modelCombo_ = new QComboBox(this);
-    modelCombo_->addItem("YOLOv8 Nano", "yolov8n");
-    modelCombo_->addItem("YOLOv8 Small", "yolov8s");
-    modelCombo_->addItem("YOLOv8 Medium", "yolov8m");
+    for (const auto &model : modelCatalog()) {
+        if (!model.visibleInUi) continue;
+        modelCombo_->addItem(QString::fromStdString(model.displayName),
+                             QString::fromStdString(model.id));
+    }
     // Set current
     idx = modelCombo_->findData(QString::fromStdString(config_.model().id));
     if (idx >= 0) modelCombo_->setCurrentIndex(idx);

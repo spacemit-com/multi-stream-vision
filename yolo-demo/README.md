@@ -14,14 +14,12 @@
 - 多个 ORT Session 并行运行 SpaceMIT EP；默认 8 Session、每 Session 1 个 EP 线程。
 - 每通道 latest-only 队列、跨通道轮询和异步后处理，过载时优先处理新帧。
 - 视频显示和算法通路分别限帧；关闭视频显示后不再构造显示帧或上传纹理。
-- UI 可切换布局、显示模式和 YOLOv8n/s/m 模型；切换时会停止并重新启动流水线。
+- UI 可切换布局、显示模式、通用检测、人脸、手势、火焰以及 YOLOv8 Pose/Seg 模型；切换时会停止并重新启动流水线。
 
 ## 当前限制
 
 - 当前仓库只完整实现了本地文件输入。RTSP/RTMP/HTTP URL 会被识别为网络源，但实际帧需要外部 StreamManager 注入，本仓库没有包含该接入实现。
-- 当前后处理只支持形如 `[1, 4 + classes, anchors]` 的已解码 YOLO 检测输出。姿态、分割和其他原始输出格式尚未接入。
-- UI 当前只列出 YOLOv8n、YOLOv8s、YOLOv8m。`ModelManager` 中虽然登记了其他模型，但不代表当前后处理已支持。
-- `-m/--model` 参数会修改配置 ID，但当前启动顺序不会同步更新 `ModelManager`；启动时切模型应修改 YAML，运行中可使用 UI。
+- 后处理支持通用单输出检测、YOLOv5 Face 原始检测头、YOLOv5 Gesture 解码输出、YOLOv11/YOLOv8 Fire 多分支 DFL、YOLO26 端到端输出、YOLOv8 Pose `[1,56,8400]` 以及 YOLOv8 Seg 13 输出 DFL 格式。
 - `nms_type`、tracker、`num_threads`、`providers`、`queue_size` 等字段目前只被解析或保留，尚未参与实际执行，详见“配置说明”。
 
 ## 运行架构
@@ -87,13 +85,19 @@ yolo-demo/
 │   └── default.yaml
 ├── assets/
 │   ├── 1.mp4 ... 7.mp4
-│   └── yolov8/
-│       ├── yolov8n.q.onnx
-│       ├── yolov8s.q.onnx
-│       └── yolov8m.q.onnx
+│   ├── yolov5/       # yolov5n/s、gesture
+│   ├── yolov5_face/  # yolov5n-face
+│   ├── yolov8/       # yolov8n/s/m、fire
+│   ├── yolov8_pose/  # yolov8n/s-pose
+│   ├── yolov8_seg/   # yolov8n/s-seg
+│   ├── yolov11/      # yolo11n/s，9 个 DFL 输出
+│   ├── yolo12/       # yolo12n
+│   └── yolo26/       # yolo26n，端到端 NMS 输出
 ├── tests/
 │   ├── frame_rate_limiter_test.cpp
-│   └── preprocess_scheduler_test.cpp
+│   ├── preprocess_scheduler_test.cpp
+│   ├── model_catalog_test.cpp
+│   └── postprocessor_test.cpp
 └── src/
     ├── app/
     │   ├── application.*              # 生命周期和 UI/流水线协调
@@ -105,8 +109,10 @@ yolo-demo/
     │   ├── preprocess_stage.*         # 两线程前处理和队列背压
     │   ├── preprocess_scheduler.*     # 前处理通道公平选择
     │   ├── inference_dispatcher.*     # 多 Session 轮询调度
-    │   ├── inference_worker.*         # ORT Run 和异步后处理
-    │   ├── model_manager.*            # 模型路径和切换
+    │   ├── inference_worker.*         # ORT Run、输出槽和后处理队列
+    │   ├── model_catalog.*            # 模型路径、输出选择和后处理类型
+    │   ├── model_manager.*            # 模型可用性和切换
+    │   ├── postprocessor.*            # 零拷贝 tensor view 后处理
     │   └── perf_stats.*               # 分阶段性能统计
     ├── ui/
     │   ├── main_window.*
@@ -204,6 +210,19 @@ sudo dpkg -i ../yolo-demo_*.deb
 
 ```text
 /usr/share/yolo-demo/yolov8/yolov8n.q.onnx
+/usr/share/yolo-demo/yolov11/yolo11n.q.onnx
+/usr/share/yolo-demo/yolov11/yolo11s.q.onnx
+/usr/share/yolo-demo/yolo12/yolo12n.q.onnx
+/usr/share/yolo-demo/yolo26/yolo26n.q.onnx
+/usr/share/yolo-demo/yolov5/yolov5n.q.onnx
+/usr/share/yolo-demo/yolov5/yolov5s.q.onnx
+/usr/share/yolo-demo/yolov5/yolov5_gesture.q.onnx
+/usr/share/yolo-demo/yolov5_face/yolov5n-face_cut.q.onnx
+/usr/share/yolo-demo/yolov8/yolov8_fire.q.onnx
+/usr/share/yolo-demo/yolov8_pose/yolov8n-pose.q.onnx
+/usr/share/yolo-demo/yolov8_pose/yolov8s-pose.q.onnx
+/usr/share/yolo-demo/yolov8_seg/yolov8n-seg.q.onnx
+/usr/share/yolo-demo/yolov8_seg/yolov8s-seg.q.onnx
 /usr/share/yolo-demo/1.mp4
 ...
 /usr/share/yolo-demo/7.mp4
@@ -221,6 +240,32 @@ streams:
 ```
 
 从源码目录直接运行时，也必须确保这些安装路径存在，或者复制并修改一份 YAML 指向实际文件。
+
+新增模型来自 `https://archive.spacemit.com/spacemit-ai/model_zoo/vision/`，
+文件校验值记录在 `assets/MODELS.sha256`。
+
+模型二进制不纳入 Git。源码目录下载和系统目录部署分别使用：
+
+```bash
+./scripts/download_models.sh
+sudo ./scripts/download_models.sh /usr/share/yolo-demo
+```
+
+| 模型 ID | 模型文件 | 输出布局 |
+| --- | --- | --- |
+| `yolov11n` | `yolov11/yolo11n.q.onnx` | 3 组 box / class / score-sum DFL 分支，共 9 个输出 |
+| `yolov11s` | `yolov11/yolo11s.q.onnx` | 3 组 box / class / score-sum DFL 分支，共 9 个输出 |
+| `yolov12n` | `yolo12/yolo12n.q.onnx` | `[1, 84, 8400]` |
+| `yolo26n` | `yolo26/yolo26n.q.onnx` | `[1, 300, 6]`，模型内已执行 NMS |
+| `yolov5n` | `yolov5/yolov5n.q.onnx` | `[1, 84, 8400]` |
+| `yolov5s` | `yolov5/yolov5s.q.onnx` | `[1, 84, 8400]` |
+| `yolov5n-face` | `yolov5_face/yolov5n-face_cut.q.onnx` | 3 个 `[1,3,H,W,16]` 原始检测头 |
+| `yolov5-gesture` | `yolov5/yolov5_gesture.q.onnx` | `[1,25200,24]`，objectness 与 19 类分数 |
+| `yolov8-fire` | `yolov8/yolov8_fire.q.onnx` | 3 组 box / class / score-sum DFL 分支，共 9 个输出 |
+| `yolov8n-pose` | `yolov8_pose/yolov8n-pose.q.onnx` | `[1, 56, 8400]`，17×3关键点 |
+| `yolov8s-pose` | `yolov8_pose/yolov8s-pose.q.onnx` | `[1, 56, 8400]`，17×3关键点 |
+| `yolov8n-seg` | `yolov8_seg/yolov8n-seg.q.onnx` | 13输出：DFL检测头、mask coefficient、prototype |
+| `yolov8s-seg` | `yolov8_seg/yolov8s-seg.q.onnx` | 13输出：DFL检测头、mask coefficient、prototype |
 
 ## 运行
 
@@ -255,7 +300,7 @@ DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
 ```text
 -c, --config <path>   配置文件
 -l, --layout <num>    布局路数；当前有效值为 4、9、12
--m, --model <id>      模型 ID；当前启动阶段存在同步限制，优先改 YAML
+-m, --model <id>      模型 ID
 -h, --help
 -v, --version
 ```
@@ -263,8 +308,13 @@ DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
 示例：
 
 ```bash
-./build/yolo-demo -c configs/default.yaml -l 12
+./build/yolo-demo -c configs/default.yaml -l 12 -m yolov11n
 ```
+
+可用模型 ID：`yolov5n`、`yolov5s`、`yolov8n`、`yolov8s`、
+`yolov8m`、`yolov11n`、`yolov11s`、`yolov12n`、`yolo26n`、
+`yolov5n-face`、`yolov5-gesture`、`yolov8-fire`、`yolov8n-pose`、
+`yolov8s-pose`、`yolov8n-seg`、`yolov8s-seg`。
 
 ### 自动化环境变量
 
@@ -275,6 +325,7 @@ DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
 | `YOLO_AUTOSWITCH_MS` | 启动多少毫秒后切换布局 |
 | `YOLO_AUTOSWITCH_LAYOUT` | 与上项配套，目标布局 |
 | `YOLO_AUTOQUIT_MS` | 启动多少毫秒后停止流水线并退出 |
+| `YOLO_LOG_RESULT_DETAILS` | 输出检测数、关键点数和实例轮廓数，用于功能验证 |
 
 示例：
 
@@ -308,6 +359,7 @@ YOLO_AUTOQUIT_MS=30000 \
 | `preprocess.letterbox_color` | padding 颜色 |
 | `postprocess.max_detections` | 单帧最多保留框数 |
 | `postprocess.min_box_size` | 最小检测框尺寸 |
+| `postprocess.keypoint_threshold` | Pose关键点可见度阈值 |
 | `postprocess.class_filter` | 只计算指定类别；空数组表示全部类别 |
 | `display.mode` | `video` 或 `stats` |
 | `display.draw_detections` | 是否绘制检测框 |
@@ -419,14 +471,14 @@ ort_setup=... ort_run=...
 统计，port 0 包含本程序的 VPU 解码和 GPU OpenCL 前处理流量；同一次
 `-p 0` 采样还会输出所有 port 的 `Total BW`。
 
-### 12 路三模型对比
+### 12 路全模型对比
 
-本次数据为板卡重启后的第二轮复测，三组测试使用相同条件：
+本次数据为 16 个模型在相同条件下的 12 路实测结果：
 
-- 测试日期：2026-07-24。
+- 测试日期：2026-08-21。
 - 板卡：SpacemiT K3 CoM260，Bianbu Linux 6.18.3。
-- 程序：`/root/release/yolo-demo/build/yolo-demo`。
-- 模型：YOLOv8n、YOLOv8s、YOLOv8m 量化 ONNX 模型。
+- 程序：`/root/release/test/yolo-demo/build/yolo-demo`。
+- 模型：项目当前支持的 16 个量化 ONNX 模型。
 - 负载：12 路，8 个 ORT Session，每 Session 1 个 EP 线程；每组测试前确认 8 个 TCM 块可用。
 - 视频源：7 个 H.264/YUV420P 文件循环复用，分辨率为 1920×1080 或 1920×1200。
 - 数据链路：VPU 输出 640×360 NV12；GPU 输出 640×640 RGB FP32 NCHW。
@@ -441,15 +493,28 @@ ort_setup=... ort_run=...
 
 | 模型 | 视频源（分辨率/格式） | VPU+GPU 带宽 | DDR 总带宽 | 平均每路帧率 | 总帧率 |
 | --- | --- | ---: | ---: | ---: | ---: |
-| YOLOv8n | 1920×1080/1200，H.264 YUV420P；VPU 输出 640×360 NV12 | 2446.36 MB/s | 21214.80 MB/s | 10.24 FPS | 122.90 FPS |
-| YOLOv8s | 1920×1080/1200，H.264 YUV420P；VPU 输出 640×360 NV12 | 2169.67 MB/s | 20533.45 MB/s | 6.15 FPS | 73.74 FPS |
-| YOLOv8m | 1920×1080/1200，H.264 YUV420P；VPU 输出 640×360 NV12 | 1993.31 MB/s | 19475.17 MB/s | 3.22 FPS | 38.69 FPS |
+| YOLOv8n | 1920×1080/1200，H.264 YUV420P；VPU 输出 640×360 NV12 | 2438.97 MB/s | 21716.34 MB/s | 11.19 FPS | 134.29 FPS |
+| YOLOv8s | 1920×1080/1200，H.264 YUV420P；VPU 输出 640×360 NV12 | 2137.83 MB/s | 20712.64 MB/s | 6.48 FPS | 77.74 FPS |
+| YOLOv8m | 1920×1080/1200，H.264 YUV420P；VPU 输出 640×360 NV12 | 1947.73 MB/s | 18988.03 MB/s | 3.27 FPS | 39.23 FPS |
+| YOLOv11n | 1920×1080/1200，H.264 YUV420P；VPU 输出 640×360 NV12 | 2289.96 MB/s | 19085.08 MB/s | 8.48 FPS | 101.81 FPS |
+| YOLOv11s | 1920×1080/1200，H.264 YUV420P；VPU 输出 640×360 NV12 | 2083.27 MB/s | 19678.14 MB/s | 5.28 FPS | 63.38 FPS |
+| YOLOv12n | 1920×1080/1200，H.264 YUV420P；VPU 输出 640×360 NV12 | 2077.22 MB/s | 18389.45 MB/s | 5.06 FPS | 60.76 FPS |
+| YOLO26n | 1920×1080/1200，H.264 YUV420P；VPU 输出 640×360 NV12 | 2304.99 MB/s | 18774.13 MB/s | 8.68 FPS | 104.18 FPS |
+| YOLOv5n | 1920×1080/1200，H.264 YUV420P；VPU 输出 640×360 NV12 | 2445.23 MB/s | 20476.51 MB/s | 11.28 FPS | 135.35 FPS |
+| YOLOv5s | 1920×1080/1200，H.264 YUV420P；VPU 输出 640×360 NV12 | 2171.69 MB/s | 20613.31 MB/s | 6.87 FPS | 82.46 FPS |
+| YOLOv5n-face | 1920×1080/1200，H.264 YUV420P；VPU 输出 640×360 NV12 | 2033.63 MB/s | 21465.51 MB/s | 4.83 FPS | 57.90 FPS |
+| YOLOv5-gesture | 1920×1080/1200，H.264 YUV420P；VPU 输出 640×360 NV12 | 2262.16 MB/s | 18901.93 MB/s | 8.11 FPS | 97.33 FPS |
+| YOLOv8-fire | 1920×1080/1200，H.264 YUV420P；VPU 输出 640×360 NV12 | 2129.87 MB/s | 19231.10 MB/s | 6.01 FPS | 72.06 FPS |
+| YOLOv8n-seg | 1920×1080/1200，H.264 YUV420P；VPU 输出 640×360 NV12 | 2245.16 MB/s | 19178.61 MB/s | 8.21 FPS | 98.56 FPS |
+| YOLOv8s-seg | 1920×1080/1200，H.264 YUV420P；VPU 输出 640×360 NV12 | 2053.98 MB/s | 19468.00 MB/s | 4.86 FPS | 58.29 FPS |
+| YOLOv8n-pose | 1920×1080/1200，H.264 YUV420P；VPU 输出 640×360 NV12 | 2308.58 MB/s | 21477.32 MB/s | 9.32 FPS | 111.78 FPS |
+| YOLOv8s-pose | 1920×1080/1200，H.264 YUV420P；VPU 输出 640×360 NV12 | 2106.10 MB/s | 21119.24 MB/s | 5.80 FPS | 69.59 FPS |
 
 `VPU+GPU 带宽` 为 port 0 的 `Read+Write` 平均值，`DDR 总带宽` 为全部
 port 的 `Total BW` 平均值。FPS 与带宽使用同一时间窗口；先分别计算每个
 通道在窗口内的平均 FPS，再以 12 路均值作为“平均每路帧率”，12 路均值
-之和作为“总帧率”。各模型得到 14～15 个有效带宽样本，每个通道得到
-13～16 个有效 FPS 样本。
+之和作为“总帧率”。各模型得到 15 个有效带宽样本，每个通道得到
+15～19 个有效 FPS 样本。
 
 `DDR 总带宽` 是采样窗口内所有 DDR port 的实际总流量，不是 DDR 理论峰值；
 其中还包含 X100/A100、CPU 和其他系统流量。此表使用 `stats` 模式，不能与

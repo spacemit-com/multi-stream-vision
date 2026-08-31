@@ -3,6 +3,9 @@
 #include <QPainter>
 #include <QPen>
 #include <QFont>
+#include <QPolygonF>
+#include <algorithm>
+#include <array>
 #include <utility>
 
 // 全屏四边形顶点: pos.xy (NDC) + tex.uv
@@ -256,15 +259,63 @@ void GLVideoWidget::paintGL()
 
 void GLVideoWidget::drawDetectionsOverlay(QPainter &painter)
 {
-    painter.setBrush(Qt::NoBrush);
+    static constexpr std::array<std::array<int, 2>, 19> kCocoSkeleton = {{
+        {{15, 13}}, {{13, 11}}, {{16, 14}}, {{14, 12}}, {{11, 12}},
+        {{5, 11}}, {{6, 12}}, {{5, 6}}, {{5, 7}}, {{6, 8}},
+        {{7, 9}}, {{8, 10}}, {{1, 2}}, {{0, 1}}, {{0, 2}},
+        {{1, 3}}, {{2, 4}}, {{3, 5}}, {{4, 6}}
+    }};
+    constexpr float kVisibleThreshold = 0.2f;
+
     for (const auto &det : detections_) {
+        const QColor classColor = getClassColor(det.classId);
+
+        QColor maskColor = classColor;
+        maskColor.setAlpha(80);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(maskColor);
+        for (const auto &contour : det.maskContours) {
+            QPolygonF polygon;
+            polygon.reserve(static_cast<int>(contour.size()));
+            for (const auto &point : contour) {
+                polygon << QPointF(dispOffsetX_ + point.x * dispScale_,
+                                   dispOffsetY_ + point.y * dispScale_);
+            }
+            if (polygon.size() >= 3) painter.drawPolygon(polygon);
+        }
+
+        if (det.keypoints.size() == 17) {
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(QColor(255, 215, 0, 220), 2));
+            for (const auto &edge : kCocoSkeleton) {
+                const auto &a = det.keypoints[static_cast<size_t>(edge[0])];
+                const auto &b = det.keypoints[static_cast<size_t>(edge[1])];
+                if (a.score < kVisibleThreshold || b.score < kVisibleThreshold) continue;
+                painter.drawLine(
+                    QPointF(dispOffsetX_ + a.x * dispScale_,
+                            dispOffsetY_ + a.y * dispScale_),
+                    QPointF(dispOffsetX_ + b.x * dispScale_,
+                            dispOffsetY_ + b.y * dispScale_));
+            }
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor(0, 255, 180, 230));
+            const float radius = std::max(2.0f, 3.0f * dispScale_);
+            for (const auto &keypoint : det.keypoints) {
+                if (keypoint.score < kVisibleThreshold) continue;
+                const QPointF center(dispOffsetX_ + keypoint.x * dispScale_,
+                                     dispOffsetY_ + keypoint.y * dispScale_);
+                painter.drawEllipse(center, radius, radius);
+            }
+        }
+
         // 检测框坐标 (原始帧空间) → 显示空间
         float x = dispOffsetX_ + det.x1 * dispScale_;
         float y = dispOffsetY_ + det.y1 * dispScale_;
         float w = (det.x2 - det.x1) * dispScale_;
         float h = (det.y2 - det.y1) * dispScale_;
 
-        painter.setPen(QPen(getClassColor(det.classId), 2));
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(classColor, 2));
         painter.drawRect(QRectF(x, y, w, h));
     }
 }
