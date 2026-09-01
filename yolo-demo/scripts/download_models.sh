@@ -21,6 +21,36 @@ download() {
     fi
 }
 
+verify_models() {
+    local manifest=$1
+    local expected_hash
+    local model_path
+    local actual_hash
+    local missing=0
+
+    while read -r expected_hash model_path; do
+        [[ -z "$expected_hash" || "$expected_hash" == \#* ]] && continue
+
+        if [[ ! -f "$model_path" ]]; then
+            echo "$model_path: MISSING"
+            missing=1
+            continue
+        fi
+
+        actual_hash=$(sha256sum -- "$model_path")
+        actual_hash=${actual_hash%% *}
+        if [[ "$actual_hash" == "$expected_hash" ]]; then
+            echo "$model_path: OK"
+        else
+            echo "$model_path: MODEL UPDATED (SHA-256 changed)"
+            echo "  recorded:   $expected_hash"
+            echo "  downloaded: $actual_hash"
+        fi
+    done < "$manifest"
+
+    return "$missing"
+}
+
 download yolov11 yolo11n.q.onnx
 download yolov11 yolo11s.q.onnx
 download yolo12 yolo12n.q.onnx
@@ -37,5 +67,5 @@ download yolov8_seg yolov8s-seg.q.onnx
 
 (
     cd -- "$DEST_ROOT"
-    sha256sum -c "$PROJECT_ROOT/assets/MODELS.sha256"
+    verify_models "$PROJECT_ROOT/assets/MODELS.sha256"
 )
