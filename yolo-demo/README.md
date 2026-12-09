@@ -139,11 +139,11 @@ yolo-demo/
 
 ```bash
 sudo apt install -y \
-  build-essential cmake \
+  build-essential cmake pkg-config \
   qtbase5-dev libqt5opengl5-dev \
   libopencv-dev libyaml-cpp-dev \
   opencl-headers ocl-icd-opencl-dev \
-  libgles-dev mpp2 \
+  libgles-dev mpp \
   spacemit-onnxruntime
 ```
 

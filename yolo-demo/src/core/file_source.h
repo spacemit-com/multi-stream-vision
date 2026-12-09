@@ -84,6 +84,8 @@ private:
     // MPP handles
     void *demuxCtx_ = nullptr;   // DemuxCtx* (low-level context for seek/loop)
     int vdecChnId_ = -1;
+    bool mppInitialized_ = false;
+    bool vdecEnabled_ = false;
 
     // Stream info (filled after open)
     uint32_t videoWidth_ = 0;

@@ -3,6 +3,8 @@ Section: video
 Priority: optional
 Maintainer: SpacemiT <binghan.meng@spacemit.com>
 Build-Depends: cmake,
+               pkg-config,
+               mpp,
                debhelper (>=11~),
                qtbase5-dev,
                libopencv-dev,

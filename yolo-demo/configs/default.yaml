@@ -8,7 +8,7 @@
 streams:
   layout: 12                       # 布局路数: 4, 9, 12
   sources:
-    - /usr/share/yolo-demo/1.mp4
+    - /usr/share/yolo-demo/5.mp4
     - /usr/share/yolo-demo/2.mp4
     - /usr/share/yolo-demo/3.mp4
     - /usr/share/yolo-demo/4.mp4

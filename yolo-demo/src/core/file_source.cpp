@@ -59,6 +59,10 @@ bool FileSource::start()
         return true;
     }
 
+    if (vdecChnId_ >= 0) {
+        LOG_ERROR("FileSource[" + std::to_string(channelId_) + "] decoder still owns outstanding frames");
+        return false;
+    }
     if (!initMpp()) {
         LOG_ERROR("FileSource[" + std::to_string(channelId_) +
                   "] Failed to init MPP pipeline");
@@ -74,7 +78,8 @@ bool FileSource::start()
 
 void FileSource::stop()
 {
-    const bool hasResources = running_ || decodeThread_ || vdecChnId_ >= 0 || demuxCtx_ != nullptr;
+    const bool hasResources = running_ || decodeThread_ || vdecChnId_ >= 0 ||
+        demuxCtx_ != nullptr || mppInitialized_;
     if (!hasResources) return;
 
     running_ = false;
@@ -96,7 +101,7 @@ void FileSource::stop()
 bool FileSource::initMpp()
 {
     // Allocate VDEC channel ID (offset to avoid StreamManager collision)
-    vdecChnId_ = channelId_ + FILE_VDEC_CHN_OFFSET;
+    const int chnId = channelId_ + FILE_VDEC_CHN_OFFSET;
 
     // --- Create low-level demux context (supports seek for loop) ---
     demuxCtx_ = static_cast<void *>(Demux_Create(filePath_.c_str()));
@@ -132,10 +137,11 @@ bool FileSource::initMpp()
                  "] GetStreamInfo failed, using defaults");
     }
 
-    // --- Init MPP subsystems (idempotent) ---
+    // --- Init MPP subsystems ---
     SYS_Init();
     VB_Init();
     VDEC_Init();
+    mppInitialized_ = true;
 
     // --- Create VDEC channel ---
     VdecChnAttr vdecAttr;
@@ -176,26 +182,23 @@ bool FileSource::initMpp()
         vdecAttr.stScale.u32Align = 0;
     }
 
-    ret = VDEC_CreateChn(vdecChnId_, &vdecAttr);
+    ret = VDEC_CreateChn(chnId, &vdecAttr);
     if (ret != 0) {
         LOG_ERROR("FileSource[" + std::to_string(channelId_) +
                   "] VDEC_CreateChn failed: " + std::to_string(ret));
-        Demux_Close(static_cast<DemuxCtx *>(demuxCtx_));
-        Demux_Destroy(static_cast<DemuxCtx *>(demuxCtx_));
-        demuxCtx_ = nullptr;
+        deinitMpp();
         return false;
     }
+    vdecChnId_ = chnId;
 
     ret = VDEC_EnableChn(vdecChnId_);
     if (ret != 0) {
         LOG_ERROR("FileSource[" + std::to_string(channelId_) +
                   "] VDEC_EnableChn failed: " + std::to_string(ret));
-        VDEC_DestroyChn(vdecChnId_);
-        Demux_Close(static_cast<DemuxCtx *>(demuxCtx_));
-        Demux_Destroy(static_cast<DemuxCtx *>(demuxCtx_));
-        demuxCtx_ = nullptr;
+        deinitMpp();
         return false;
     }
+    vdecEnabled_ = true;
 
     LOG_INFO("FileSource[" + std::to_string(channelId_) + "] MPP pipeline initialized");
     return true;
@@ -204,8 +207,19 @@ bool FileSource::initMpp()
 void FileSource::deinitMpp()
 {
     if (vdecChnId_ >= 0) {
-        VDEC_DisableChn(vdecChnId_);
-        VDEC_DestroyChn(vdecChnId_);
+        if (vdecEnabled_) {
+            const int ret = VDEC_DisableChn(vdecChnId_);
+            if (ret != 0) {
+                LOG_ERROR("VDEC_DisableChn failed: " + std::to_string(ret));
+                return;
+            }
+            vdecEnabled_ = false;
+        }
+        const int ret = VDEC_DestroyChn(vdecChnId_);
+        if (ret != 0) {
+            LOG_ERROR("VDEC_DestroyChn failed: " + std::to_string(ret));
+            return;
+        }
         vdecChnId_ = -1;
     }
 
@@ -213,6 +227,13 @@ void FileSource::deinitMpp()
         Demux_Close(static_cast<DemuxCtx *>(demuxCtx_));
         Demux_Destroy(static_cast<DemuxCtx *>(demuxCtx_));
         demuxCtx_ = nullptr;
+    }
+
+    if (mppInitialized_) {
+        VDEC_Exit();
+        VB_Exit();
+        SYS_Exit();
+        mppInitialized_ = false;
     }
 }
 

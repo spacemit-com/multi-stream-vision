@@ -25,27 +25,32 @@ find_package(OpenCV REQUIRED)
 # yaml-cpp for config parsing
 find_package(yaml-cpp REQUIRED)
 
-# MPP (Media Processing Platform)
-find_library(MPP_LIB mpp HINTS /usr/lib /usr/local/lib)
-if(NOT MPP_LIB)
-    message(FATAL_ERROR "libmpp.so not found. Install spacemit-mpp package.")
-endif()
+# MPP exports its library name and namespaced include paths via pkg-config.
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(MPP REQUIRED IMPORTED_TARGET spacemit_mpp)
 
-set(MPP_INCLUDE_DIR "/usr/include"
-    CACHE PATH "MPP include directory")
-
-# ONNX Runtime
-find_path(ONNXRUNTIME_INCLUDE_DIR NAMES onnxruntime_cxx_api.h
-    PATH_SUFFIXES onnxruntime onnxruntime/core/session)
-find_library(ONNXRUNTIME_LIB NAMES onnxruntime)
-if(NOT ONNXRUNTIME_INCLUDE_DIR OR NOT ONNXRUNTIME_LIB)
-    message(FATAL_ERROR "ONNX Runtime not found. Install the system ONNX Runtime package.")
-endif()
+# Prefer the ONNX Runtime headers shipped alongside the SpaceMIT EP header.
+# A distro libonnxruntime-dev installation can otherwise select a second version.
 find_path(SPACEMIT_ORT_INCLUDE_DIR NAMES spacemit_ort_env.h
     PATH_SUFFIXES onnxruntime)
+if(NOT SPACEMIT_ORT_INCLUDE_DIR)
+    message(FATAL_ERROR "SpaceMIT EP headers not found. Install spacemit-onnxruntime.")
+endif()
+find_path(ONNXRUNTIME_INCLUDE_DIR NAMES onnxruntime_cxx_api.h
+    HINTS ${SPACEMIT_ORT_INCLUDE_DIR} NO_DEFAULT_PATH)
+find_path(ONNXRUNTIME_INCLUDE_DIR NAMES onnxruntime_cxx_api.h
+    PATH_SUFFIXES onnxruntime onnxruntime/core/session)
 find_library(SPACEMIT_EP_LIB NAMES spacemit_ep)
 if(NOT SPACEMIT_EP_LIB)
-    message(FATAL_ERROR "SpaceMIT EP lib not found. Install the system spacemit_ep package.")
+    message(FATAL_ERROR "SpaceMIT EP lib not found. Install spacemit-onnxruntime.")
+endif()
+# Use the runtime from the same SDK as the EP before searching distro libraries.
+get_filename_component(SPACEMIT_ORT_LIBRARY_DIR ${SPACEMIT_EP_LIB} DIRECTORY)
+find_library(ONNXRUNTIME_LIB NAMES onnxruntime
+    HINTS ${SPACEMIT_ORT_LIBRARY_DIR} NO_DEFAULT_PATH)
+find_library(ONNXRUNTIME_LIB NAMES onnxruntime)
+if(NOT ONNXRUNTIME_INCLUDE_DIR OR NOT ONNXRUNTIME_LIB)
+    message(FATAL_ERROR "ONNX Runtime not found. Install spacemit-onnxruntime.")
 endif()
 
 # ============================================================================
@@ -105,9 +110,6 @@ add_executable(${PROJECT_NAME} ${ALL_SOURCES} resources/resources.qrc)
 
 target_include_directories(${PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
-    ${MPP_INCLUDE_DIR}
-    ${MPP_INCLUDE_DIR}/sys
-    ${MPP_INCLUDE_DIR}/v2d
     ${ONNXRUNTIME_INCLUDE_DIR}
     ${SPACEMIT_ORT_INCLUDE_DIR}
     ${OpenCV_INCLUDE_DIRS}
@@ -116,7 +118,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 target_link_libraries(${PROJECT_NAME} PRIVATE
     Qt5::Widgets Qt5::Core Qt5::Gui Qt5::OpenGL
     ${OpenCV_LIBS}
-    ${MPP_LIB}
+    PkgConfig::MPP
     ${ONNXRUNTIME_LIB}
     ${SPACEMIT_EP_LIB}
     OpenCL
